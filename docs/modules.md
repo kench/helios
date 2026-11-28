@@ -218,7 +218,8 @@ The position, from gpsd.
 
 The Helios console served by the board, for phones and laptops on the same network with no
 internet (LLD 13). It serves the helios-console package's files and a local Control API: the
-cloud's `/v1/control/...` paths and JSON, for this one device.
+cloud's `/v1/control/...` paths and JSON, for this one device. Since 0.19.0, in the boards'
+package (`--features module-web`).
 
 - **Sign-in:** the device password (`[modules.web] password_hash`, an Argon2id hash from
   `helios web hash-password`; one per board, made at provisioning). Sessions are in memory (12
