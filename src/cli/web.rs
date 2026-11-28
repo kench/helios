@@ -23,8 +23,9 @@ pub(super) enum Command {
     },
 }
 
-/// The shortest password the console takes.
-const MIN_PASSWORD: usize = 12;
+/// The shortest password the console takes. Provisioning makes 8 lower-case letters and digits,
+/// short enough to type on a phone; wrong guesses are slowed per address (up to a minute apart).
+const MIN_PASSWORD: usize = 8;
 
 pub(super) fn run(command: Command, console: &mut dyn Console) -> Result<(), Failure> {
     match command {
@@ -120,10 +121,19 @@ mod tests {
             Command::HashPassword {
                 password_file: None,
             },
-            &["short", "short"],
+            &["seven77", "seven77"],
         )
         .unwrap_err();
-        assert!(short.contains("at least 12"), "{short}");
+        assert!(short.contains("at least 8"), "{short}");
+        // Provisioning's length is enough.
+        let out = hash(
+            Command::HashPassword {
+                password_file: None,
+            },
+            &["k3v9q2xa", "k3v9q2xa"],
+        )
+        .unwrap();
+        assert!(auth::password_matches(out.trim_end(), b"k3v9q2xa"));
     }
 
     #[test]
