@@ -98,6 +98,9 @@ pub struct Config {
     pub mqtt: MqttSettings,
     /// The `[clock]` settings (LLD 1, section 4.11).
     pub clock: ClockSettings,
+    /// The `[modules.barcode]` settings, when it's enabled (LLD 8).
+    #[cfg(feature = "module-barcode")]
+    pub barcode: Option<crate::modules::barcode::BarcodeSettings>,
     /// The `[modules.display]` settings, when it's enabled (LLD 9).
     #[cfg(feature = "module-display")]
     pub display: Option<DisplaySettings>,
@@ -157,6 +160,8 @@ struct File {
 /// `[modules.*]`: the ones this build has, and the rest, which are ignored.
 #[derive(Debug, Default, Deserialize)]
 struct ModulesSection {
+    #[cfg(feature = "module-barcode")]
+    barcode: Option<crate::modules::barcode::BarcodeSettings>,
     #[cfg(feature = "module-usb")]
     usb: Option<crate::modules::usb::UsbSettings>,
     #[cfg(feature = "module-stream")]
@@ -350,6 +355,13 @@ impl File {
             bootstrap,
             mqtt: self.mqtt.check()?,
             clock: self.clock.check()?,
+            #[cfg(feature = "module-barcode")]
+            barcode: self
+                .modules
+                .barcode
+                .map(crate::modules::barcode::BarcodeSettings::check)
+                .transpose()?
+                .flatten(),
             #[cfg(feature = "module-display")]
             display: self
                 .modules

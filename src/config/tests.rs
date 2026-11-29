@@ -800,7 +800,7 @@ fn display_module_settings() {
             "\n[modules.display]\nenabled = true\nframebuffer = \"/dev/fb1\"\n\
              idle_template = \"blank\"\ntime_zone = \"America/Los_Angeles\"\n\
              redraw_interval_s = 0\nbold_font = \"/run/helios/fonts/Bold.otf\"\n\n\
-             [modules.barcode]\nenabled = true\n",
+             [modules.ticketing]\nenabled = true\n",
         ))
         .unwrap();
     let display = config.display.unwrap();
@@ -812,7 +812,7 @@ fn display_module_settings() {
         display.bold_font,
         Some(PathBuf::from("/run/helios/fonts/Bold.otf"))
     );
-    assert_eq!(config.ignored_sections, ["modules.barcode"]);
+    assert_eq!(config.ignored_sections, ["modules.ticketing"]);
 }
 
 #[cfg(feature = "module-display")]

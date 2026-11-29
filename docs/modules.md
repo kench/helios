@@ -7,12 +7,34 @@ shadow's `modules`.
 
 | Module | Feature | Design | Where |
 | --- | --- | --- | --- |
+| [barcode](#barcode) | `module-barcode` | LLD 8 | scanner |
 | [display](#display) | `module-display` | LLD 9 | scanner |
 | [usb](#usb) | `module-usb` | LLD 5 | all |
 | [stream](#stream) | `module-stream` (needs `module-usb`) | LLD 4 | boards |
 | [net](#net) | `module-net` | LLD 3 | boards |
 | [gps](#gps) | `module-gps` | LLD 10 | boards |
 | [web](#web) | `module-web` | LLD 13 | boards |
+
+## barcode
+
+Scans from the scanner's barcode engine (a Code CR8200 behind an FTDI FT231X, `0403:6015`), read
+only: Helios never writes to the engine and never touches the PIC32 lines that power it.
+
+- **Port:** `device = "auto"` finds the FT231X in sysfs (`usb_path` picks one if there are
+  several), or names a path such as `/dev/ttyUSB0`. It's opened raw at `baud` (115200), 8N1, with
+  exclusive access.
+- **Scans:** the engine sends each code's text with nothing around it, so a scan ends after
+  `frame_gap_ms` (50) of quiet, or at a `terminator` if one is set. Longer than `max_scan_bytes`
+  is cut off (`truncated`). The same code again within `repeat_window_ms` (2000) is counted, not
+  reported, and at most `max_scans_per_s` (10) are reported a second.
+- **Event `barcode.scanned`:** `data` (the text, or base64 when it isn't UTF-8, with `encoding`),
+  `length`, `truncated`, `sha256` and `at`. `report = "hash"` leaves out the text and
+  `"none"` sends no event. Tickets and IDs can hold personal data. Scan text is never logged.
+- **Shadow `barcode`:** the port (`engine.device`, `usb_path`, `present`), `error` (`NOT_FOUND`,
+  `AMBIGUOUS`, `OPEN_FAILED`, `LOST`) and counters (`scans`, `repeats`, `dropped`, `truncated`,
+  `last_scan_at`). Port changes go at once, counters at most once a minute.
+- **Commands:** `barcode.status`.
+- **Needs:** the `dialout` group.
 
 ## display
 
