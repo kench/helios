@@ -1,0 +1,36 @@
+# Dependabot version updates: once a week, minor and patch updates grouped into one pull
+# request per ecosystem, and each major update in its own. Security updates (repository
+# settings) open separately as soon as a fix exists. Commit messages follow Conventional
+# Commits (chore(deps): ..., ci(deps): ...), which CI checks.
+version: 2
+updates:
+  # Rust crates
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Los_Angeles
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+    open-pull-requests-limit: 5
+  # GitHub Actions
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Los_Angeles
+    groups:
+      github-actions-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: ci
+      include: scope
+    open-pull-requests-limit: 5
