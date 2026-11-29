@@ -298,6 +298,13 @@ impl Service {
             })?;
             enabled.push(Arc::new(module));
         }
+        #[cfg(feature = "module-barcode")]
+        if let Some(settings) = config.barcode {
+            enabled.push(Arc::new(crate::modules::barcode::BarcodeModule::new(
+                settings,
+                crate::modules::barcode::BarcodeHandle::default(),
+            )));
+        }
         #[cfg(feature = "module-usb")]
         if let Some(settings) = config.usb {
             enabled.push(Arc::new(crate::modules::usb::UsbModule::new(

@@ -123,7 +123,14 @@ pub(crate) struct PendingEvent {
 
 #[cfg(any(
     feature = "module-stream",
-    all(test, any(feature = "module-net", feature = "module-gps"))
+    all(
+        test,
+        any(
+            feature = "module-net",
+            feature = "module-gps",
+            feature = "module-barcode"
+        )
+    )
 ))]
 impl PendingEvent {
     /// The event's type, such as `stream.live`.

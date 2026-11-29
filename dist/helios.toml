@@ -200,6 +200,21 @@ require_mountpoint = true          # record only when dir is a mounted filesyste
 # output = "bonded"
 # streamid = "publish/live/pocket"
 
+[modules.barcode]
+# Scans from the scanner's barcode engine (LLD 8), read-only: needs a Helios built with
+# --features module-barcode and the helios user in the dialout group. Each scan is a
+# barcode.scanned event; counts are in the barcode shadow.
+enabled = false
+# device = "auto"            # the FTDI FT231X (0403:6015), found in sysfs; or e.g. "/dev/ttyUSB0"
+# usb_path = "2-1.2.3"       # with "auto": the USB port it must be on, if there are several
+# baud = 115200
+# frame_gap_ms = 50          # 5 to 1000: quiet time that ends a scan
+# terminator = ""            # "", "\r", "\n" or "\r\n": also ends a scan
+# max_scan_bytes = 8192      # 64 to 65536: longer scans are cut off
+# repeat_window_ms = 2000    # 0 (off) to 60000: the same code again is counted, not reported
+# max_scans_per_s = 10       # 1 to 100
+# report = "data"            # "data" (the text), "hash" (length and SHA-256 only) or "none"
+
 [modules.display]
 # Screens on a framebuffer (LLD 9): the scanner's 800x480 screen. Needs a build with the
 # module-display Cargo feature; other builds log this section as unused. Needs the video group

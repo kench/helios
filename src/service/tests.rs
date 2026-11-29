@@ -75,6 +75,8 @@ fn local_config(service: &MockService, pin_dir: &Path) -> Config {
             boot_mark: None,
             ..crate::clock::ClockSettings::default()
         },
+        #[cfg(feature = "module-barcode")]
+        barcode: None,
         #[cfg(feature = "module-display")]
         display: None,
         #[cfg(feature = "module-usb")]

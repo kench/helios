@@ -187,7 +187,8 @@ impl PendingCommand {
         any(
             feature = "module-display",
             feature = "module-usb",
-            feature = "module-net"
+            feature = "module-net",
+            feature = "module-barcode"
         )
     ))]
     pub(crate) fn for_test(
