@@ -230,6 +230,9 @@ impl Service {
             }
         };
 
+        // The check-in calls DynamoDB, whose certificates chain to the same Amazon roots.
+        #[cfg(feature = "module-checkin")]
+        let checkin_roots = config.roots.clone();
         let (identity, identity_task) =
             IdentityManager::start(manager, backend, pin, config.roots, cancel.clone())?;
         let local_endpoint = config.aws.as_ref().map(|aws| aws.iot_endpoint.clone());
@@ -290,6 +293,18 @@ impl Service {
             reason = "which modules there are depends on Cargo features"
         )]
         let mut enabled: Vec<Arc<dyn Module>> = Vec::new();
+        // The check-in shows results on the display and times in its time zone, and takes
+        // the barcode module's scans (LLD 14).
+        #[cfg(feature = "module-checkin")]
+        let checkin_needs = (
+            config
+                .display
+                .as_ref()
+                .map(|display| display.time_zone.clone()),
+            config.barcode.is_some(),
+        );
+        #[cfg(feature = "module-barcode")]
+        let barcode_scans = crate::modules::barcode::BarcodeHandle::default();
         #[cfg(feature = "module-display")]
         if let Some(settings) = config.display {
             let module = display::DisplayModule::new(settings).map_err(|message| StartFailure {
@@ -302,7 +317,29 @@ impl Service {
         if let Some(settings) = config.barcode {
             enabled.push(Arc::new(crate::modules::barcode::BarcodeModule::new(
                 settings,
-                crate::modules::barcode::BarcodeHandle::default(),
+                barcode_scans.clone(),
+            )));
+        }
+        #[cfg(feature = "module-checkin")]
+        if let Some(settings) = config.checkin {
+            let (Some(time_zone), true) = checkin_needs else {
+                return Err(StartFailure::config(
+                    "modules.checkin needs [modules.barcode] and [modules.display] enabled",
+                ));
+            };
+            let tables = crate::modules::checkin::dynamo::DynamoClient::new(
+                &settings.region,
+                settings.tables(),
+                checkin_roots,
+                Arc::new(credentials.clone()),
+            )
+            .map_err(StartFailure::config)?;
+            enabled.push(Arc::new(crate::modules::checkin::CheckinModule::new(
+                settings,
+                barcode_scans.clone(),
+                Arc::new(tables),
+                router.clone(),
+                time_zone,
             )));
         }
         #[cfg(feature = "module-usb")]

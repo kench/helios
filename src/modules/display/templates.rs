@@ -35,6 +35,18 @@ pub enum Severity {
     Error,
 }
 
+/// How a result screen turned out, which sets its colour and symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultOutcome {
+    /// Accepted (green, a tick).
+    Accepted,
+    /// Rejected (red, a cross).
+    Rejected,
+    /// Accepted with a warning, such as a ticket scanned before (amber, an exclamation mark).
+    /// `display.show` only: helios-contract's `display.idle` model has accepted and rejected.
+    Warning,
+}
+
 /// A screen to show, with its checked fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -49,10 +61,10 @@ pub enum Screen {
         /// The severity.
         severity: Severity,
     },
-    /// An accepted or rejected result, such as a scan.
+    /// An accepted, rejected or warning result, such as a scan.
     Result {
-        /// Whether it was accepted.
-        accepted: bool,
+        /// How it turned out.
+        outcome: ResultOutcome,
         /// The title, possibly empty.
         title: String,
         /// The body, possibly empty.
@@ -125,12 +137,13 @@ impl Screen {
                 },
             },
             _ => Self::Result {
-                accepted: match optional_str(fields, "outcome")? {
-                    Some("accepted") => true,
-                    Some("rejected") => false,
+                outcome: match optional_str(fields, "outcome")? {
+                    Some("accepted") => ResultOutcome::Accepted,
+                    Some("rejected") => ResultOutcome::Rejected,
+                    Some("warning") => ResultOutcome::Warning,
                     Some(other) => {
                         return Err(format!(
-                            "outcome must be accepted or rejected, not {other:?}"
+                            "outcome must be accepted, rejected or warning, not {other:?}"
                         ));
                     }
                     None => return Err("template result needs the field outcome".to_owned()),
@@ -207,10 +220,10 @@ pub fn render(screen: &Screen, status: &StatusInfo, canvas: &mut Canvas, fonts: 
             severity,
         } => draw_message(title, body, *severity, canvas, fonts, &layout),
         Screen::Result {
-            accepted,
+            outcome,
             title,
             body,
-        } => draw_result(*accepted, title, body, canvas, fonts, &layout),
+        } => draw_result(*outcome, title, body, canvas, fonts, &layout),
         Screen::Blank => canvas.clear(Color::BLACK),
         Screen::Test => draw_test(canvas, fonts, &layout),
     }
@@ -444,25 +457,36 @@ fn draw_cross(canvas: &mut Canvas, cx: f64, cy: f64, size: f64, stroke: f64, col
 }
 
 fn draw_result(
-    accepted: bool,
+    outcome: ResultOutcome,
     title: &str,
     body: &str,
     canvas: &mut Canvas,
     fonts: &mut Fonts,
     layout: &Layout,
 ) {
-    let color = if accepted { GREEN } else { RED };
+    let (color, default_title) = match outcome {
+        ResultOutcome::Accepted => (GREEN, "Accepted"),
+        ResultOutcome::Rejected => (RED, "Rejected"),
+        ResultOutcome::Warning => (AMBER, "Warning"),
+    };
     canvas.clear(color);
     let (cx, cy) = (f64::from(layout.width / 2.0), f64::from(layout.px(130.0)));
     let radius = f64::from(layout.px(90.0));
     canvas.fill_circle(cx, cy, radius, Color::WHITE);
     let stroke = radius * 0.18;
-    if accepted {
-        draw_tick(canvas, cx, cy, radius * 0.6, stroke, color);
-    } else {
-        draw_cross(canvas, cx, cy, radius * 0.42, stroke, color);
+    match outcome {
+        ResultOutcome::Accepted => draw_tick(canvas, cx, cy, radius * 0.6, stroke, color),
+        ResultOutcome::Rejected => draw_cross(canvas, cx, cy, radius * 0.42, stroke, color),
+        ResultOutcome::Warning => {
+            canvas.line(
+                (cx, cy - radius * 0.55),
+                (cx, cy + radius * 0.2),
+                stroke,
+                color,
+            );
+            canvas.fill_circle(cx, cy + radius * 0.5, stroke * 0.65, color);
+        }
     }
-    let default_title = if accepted { "Accepted" } else { "Rejected" };
     let title = if title.is_empty() {
         default_title
     } else {
@@ -567,10 +591,17 @@ mod tests {
             let screen = Screen::parse("message", &json!({"title": "x", "severity": severity}));
             assert!(matches!(screen, Ok(Screen::Message { severity, .. }) if severity == expected));
         }
+        assert!(matches!(
+            Screen::parse("result", &json!({"outcome": "warning"})),
+            Ok(Screen::Result {
+                outcome: ResultOutcome::Warning,
+                ..
+            })
+        ));
         assert_eq!(
             Screen::parse("result", &json!({"outcome": "rejected"})),
             Ok(Screen::Result {
-                accepted: false,
+                outcome: ResultOutcome::Rejected,
                 title: String::new(),
                 body: String::new()
             })
@@ -676,7 +707,7 @@ mod tests {
     #[test]
     fn draws_results() {
         let accepted = Screen::Result {
-            accepted: true,
+            outcome: ResultOutcome::Accepted,
             title: String::new(),
             body: "Day pass, valid until 23:59".to_owned(),
         };
@@ -685,13 +716,23 @@ mod tests {
         assert_eq!(canvas.pixel(400, 70), Color::WHITE);
 
         let rejected = Screen::Result {
-            accepted: false,
+            outcome: ResultOutcome::Rejected,
             title: "Expired".to_owned(),
             body: String::new(),
         };
         let canvas = rendered("result-rejected", &rejected, &status());
         assert_eq!(canvas.pixel(5, 470), RED);
         assert!(has_content(&canvas, 244, 320, RED), "title");
+        let warning = Screen::Result {
+            outcome: ResultOutcome::Warning,
+            title: "shroud".to_owned(),
+            body: "Already scanned at 7:42 PM".to_owned(),
+        };
+        let canvas = rendered("result-warning", &warning, &status());
+        assert_eq!(canvas.pixel(5, 470), AMBER);
+        // The exclamation mark is amber on the white disc.
+        assert!((90..190).any(|y| canvas.pixel(400, y) == AMBER));
+        assert!(has_content(&canvas, 330, 470, AMBER), "body");
     }
 
     #[test]

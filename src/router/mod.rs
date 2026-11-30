@@ -236,6 +236,24 @@ impl RouterHandle {
         )
     }
 
+    /// For tests of modules that dispatch commands: each [`Self::dispatch`] arrives on the
+    /// returned channel with the sender for its outcome.
+    #[cfg(all(test, feature = "module-checkin"))]
+    pub(crate) fn for_test_dispatch() -> (
+        Self,
+        mpsc::UnboundedReceiver<(Command, oneshot::Sender<Outcome>)>,
+    ) {
+        let (registrations, _) = mpsc::unbounded_channel();
+        let (local, dispatched) = mpsc::unbounded_channel();
+        (
+            Self {
+                registrations,
+                local,
+            },
+            dispatched,
+        )
+    }
+
     /// Registers `module`: its commands arrive on the returned channel.
     #[must_use]
     pub fn register(&self, module: &str) -> mpsc::Receiver<PendingCommand> {

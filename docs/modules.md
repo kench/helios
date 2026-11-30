@@ -8,6 +8,7 @@ shadow's `modules`.
 | Module | Feature | Design | Where |
 | --- | --- | --- | --- |
 | [barcode](#barcode) | `module-barcode` | LLD 8 | scanner |
+| [checkin](#checkin) | `module-checkin` (needs `module-barcode`, `module-display`) | LLD 14 | scanner |
 | [display](#display) | `module-display` | LLD 9 | scanner |
 | [usb](#usb) | `module-usb` | LLD 5 | all |
 | [stream](#stream) | `module-stream` (needs `module-usb`) | LLD 4 | boards |
@@ -36,10 +37,38 @@ only: Helios never writes to the engine and never touches the PIC32 lines that p
 - **Commands:** `barcode.status`.
 - **Needs:** the `dialout` group.
 
+## checkin
+
+SOBA ticket check-in: each scan of a Bevy ticket (`<event>:<ticket>`, such as `1048:77047`) is
+recorded in SOBA's DynamoDB table `BarcodeScans` and looked up in `BevyTickets`,
+`TwitchAccountsBevyTickets` and `TwitchAccounts`, and the screen shows the result.
+
+- **Needs:** `[modules.barcode]` and `[modules.display]`, and AWS credentials for a role that may
+  use those tables: the scanner's `helios-scanner-role-alias` (helios-cloud's `ScannerAccess`).
+  DynamoDB is called directly, signed with SigV4, at `dynamodb.<region>.amazonaws.com`.
+- **Events:** only tickets for `events` are checked in; `checkin.events` (`{"events": [1048]}`)
+  replaces the list until Helios restarts.
+- **Recording:** a conditional put keeps a ticket's first scan. A ticket SOBA's tables don't have
+  is recorded too (it may be in Bevy already). Another event's ticket, or a code that isn't a
+  Bevy ticket, isn't.
+- **Screen** (`result`, for `display_s`): the Twitch display name (or the Bevy purchaser name),
+  the ticket type, Twitch Partner or Affiliate, and Twitch Staff (`user_type = "staff"`). A
+  rescan is a warning with the first scan's time. Also: ticket not found, another event, not a
+  ticket, saved but not checked (offline), and check-in isn't set up (for example access denied).
+- **Offline:** scans that can't reach DynamoDB wait in memory (`offline_queue`) and are written
+  every 30 s, keeping their scan time. After a restart, the queue comes back from the scan log.
+- **Scan log** (`csv_dir`, the USB drive's `checkins/`): one CSV per day and event
+  (`2026-11-29-1048.csv`), one line per scan, synced to the drive at once: `scan_time`,
+  `scan_time_unix`, `event_id`, `ticket_id`, `barcode`, `result`. No names or Twitch details.
+- **Privacy:** names and Twitch details are only shown, never logged, published or kept. The
+  `checkin` shadow and the log have counts and ticket numbers only.
+- **Commands:** `checkin.status`, `checkin.events`.
+
 ## display
 
 Screens on the scanner's framebuffer, drawn from templates compiled into Helios: `status`,
-`message`, `result`, `blank` and `test`.
+`message`, `result` (outcome `accepted`, `rejected` or, for `display.show` only, `warning`),
+`blank` and `test`.
 
 - **Idle screen:** `status` shows the clock (in `time_zone`), the thing name, the MQTT
   connection and the device's address. `display.idle` sets a different one until Helios

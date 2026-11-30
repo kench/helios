@@ -297,6 +297,7 @@ async fn display_idle_sets_the_idle_screen_until_configured() {
     // Anything outside the model is INVALID_MESSAGE and changes nothing.
     for args in [
         json!({"idle": {"set": {"message": {}}}}),
+        json!({"idle": {"set": {"result": {"outcome": "warning"}}}}),
         json!({"idle": {"set": {"template": "status"}}}),
         json!({"idle": null}),
         json!({}),
