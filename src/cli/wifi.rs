@@ -67,7 +67,7 @@ fn run_on(
                     None => console
                         .read_secret(&format!("Passphrase for {ssid}: "))?
                         .expose_secret()
-                        .clone(),
+                        .to_owned(),
                 };
                 Some(Passphrase::new(text).map_err(|refused| Failure::error(refused.to_string()))?)
             };

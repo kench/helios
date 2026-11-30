@@ -68,7 +68,7 @@ fn softhsm_suite() {
 }
 
 mod suite {
-    use ::cryptoki::context::{CInitializeArgs, Pkcs11};
+    use ::cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
     use ::cryptoki::mechanism::Mechanism;
     use ::cryptoki::object::{
         Attribute, AttributeType, CertificateType, ObjectClass, ObjectHandle,
@@ -101,15 +101,33 @@ mod suite {
     }
 
     fn pin(value: &str) -> SecretString {
-        SecretString::new(value.to_owned())
+        SecretString::from(value)
     }
 
-    fn pkcs11() -> Pkcs11 {
+    /// SoftHSM2, initialized, and finalized when dropped (cryptoki 0.11 and later don't
+    /// finalize on drop), so the next test can initialize it again.
+    struct Library(Pkcs11);
+
+    impl std::ops::Deref for Library {
+        type Target = Pkcs11;
+
+        fn deref(&self) -> &Pkcs11 {
+            &self.0
+        }
+    }
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            let _ = self.0.clone().finalize();
+        }
+    }
+
+    fn pkcs11() -> Library {
         let pkcs11 = Pkcs11::new(module_path()).expect("failed to load SoftHSM2");
         pkcs11
-            .initialize(CInitializeArgs::OsThreads)
+            .initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
             .expect("failed to initialize SoftHSM2");
-        pkcs11
+        Library(pkcs11)
     }
 
     fn slot_with_label(pkcs11: &Pkcs11, label: &str) -> Slot {

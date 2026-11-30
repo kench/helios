@@ -69,7 +69,7 @@ impl FixedPin {
 
 impl PinSource for FixedPin {
     fn read(&self) -> Result<SecretString, PinError> {
-        Ok(SecretString::new(self.0.expose_secret().clone()))
+        Ok(SecretString::from(self.0.expose_secret().to_owned()))
     }
 }
 
@@ -272,7 +272,7 @@ fn read_pin(file: File, path: &Path) -> Result<SecretString, PinError> {
     }
     let pin = std::str::from_utf8(pin)
         .map_err(|_| PinError::new(format!("{display} is not valid UTF-8")))?;
-    Ok(SecretString::new(pin.to_owned()))
+    Ok(SecretString::from(pin.to_owned()))
 }
 
 #[cfg(test)]

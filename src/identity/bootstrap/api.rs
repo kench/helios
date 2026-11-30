@@ -430,8 +430,8 @@ pub(crate) mod tests {
             }),
             ("thingName", |i| i.thing_name = "thing name".into()),
             ("thingName", |i| i.thing_name = "t".repeat(129)),
-            ("pin", |i| i.pin = SecretString::new("123".into())),
-            ("pin", |i| i.pin = SecretString::new("1".repeat(256))),
+            ("pin", |i| i.pin = SecretString::from("123")),
+            ("pin", |i| i.pin = SecretString::from("1".repeat(256))),
             ("token.tokenLabel", |i| i.token.token_label = String::new()),
             ("token.keyLabel", |i| i.token.key_label = "k".repeat(33)),
             ("token.challengeKeyLabel", |i| {

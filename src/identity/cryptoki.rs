@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ::cryptoki::context::{CInitializeArgs, Pkcs11};
+use ::cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use ::cryptoki::error::{Error as CryptokiError, RvError};
 use ::cryptoki::mechanism::Mechanism;
 use ::cryptoki::mechanism::elliptic_curve::{EcKdf, Ecdh1DeriveParams};
@@ -19,6 +19,45 @@ use crate::identity::token::{
     raw_signature,
 };
 
+/// A loaded and initialized PKCS#11 module, finalized when dropped.
+///
+/// cryptoki 0.10 called `C_Finalize` when the last `Pkcs11` handle was dropped; 0.11 and later
+/// only do on an explicit `finalize`, so without this a module stays initialized and the next
+/// open in the same process fails with `CKR_CRYPTOKI_ALREADY_INITIALIZED` (Helios reopens the
+/// token, for example after a failure or a new token copy). Drop sessions before their library,
+/// so `C_CloseSession` runs before `C_Finalize`.
+#[derive(Debug)]
+pub(crate) struct Library(Pkcs11);
+
+impl Library {
+    /// Loads `module` and initializes it (`CKF_OS_LOCKING_OK`, as cryptoki 0.10's `OsThreads`).
+    ///
+    /// # Errors
+    ///
+    /// The cryptoki error if the module can't be loaded or initialized.
+    pub(crate) fn open(module: &Path) -> Result<Self, CryptokiError> {
+        let pkcs11 = Pkcs11::new(module)?;
+        pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
+        Ok(Self(pkcs11))
+    }
+}
+
+impl std::ops::Deref for Library {
+    type Target = Pkcs11;
+
+    fn deref(&self) -> &Pkcs11 {
+        &self.0
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.clone().finalize() {
+            tracing::debug!(%error, "C_Finalize failed");
+        }
+    }
+}
+
 /// Whether `module` has an initialized token labelled `label`, without opening a session or
 /// logging in: what `helios token check` asks of a copy (LLD 1, section 4.12). SoftHSM shows a
 /// token that fails its integrity check as an empty, uninitialized slot.
@@ -27,10 +66,7 @@ use crate::identity::token::{
 ///
 /// [`TokenError`] if the module can't be loaded or initialized.
 pub fn token_present(module: &Path, label: &str) -> Result<bool, TokenError> {
-    let pkcs11 = Pkcs11::new(module).map_err(map_error)?;
-    pkcs11
-        .initialize(CInitializeArgs::OsThreads)
-        .map_err(map_error)?;
+    let pkcs11 = Library::open(module).map_err(map_error)?;
     for slot in pkcs11.get_slots_with_token().map_err(map_error)? {
         let info = pkcs11.get_token_info(slot).map_err(map_error)?;
         if info.label().trim_end() == label && info.token_initialized() {
@@ -59,7 +95,7 @@ struct OpenToken {
     session: Session,
     slot: Slot,
     keys: Vec<ObjectHandle>,
-    pkcs11: Pkcs11,
+    pkcs11: Library,
 }
 
 impl CryptokiToken {
@@ -254,10 +290,7 @@ impl CryptokiToken {
 impl TokenBackend for CryptokiToken {
     fn open(&mut self) -> Result<TokenSummary, TokenError> {
         self.close();
-        let pkcs11 = Pkcs11::new(&self.module).map_err(map_error)?;
-        pkcs11
-            .initialize(CInitializeArgs::OsThreads)
-            .map_err(map_error)?;
+        let pkcs11 = Library::open(&self.module).map_err(map_error)?;
 
         let mut matches = Vec::new();
         for slot in pkcs11.get_slots_with_token().map_err(map_error)? {

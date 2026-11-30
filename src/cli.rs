@@ -273,7 +273,7 @@ fn read_line_from(
 
 impl Console for Terminal {
     fn read_secret(&mut self, prompt: &str) -> io::Result<SecretString> {
-        self.read_line(prompt, false).map(SecretString::new)
+        self.read_line(prompt, false).map(SecretString::from)
     }
 
     fn confirm(&mut self, question: &str) -> io::Result<bool> {
@@ -654,7 +654,7 @@ impl Console for ScriptedConsole {
         if self.secrets.is_empty() {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "no terminal"));
         }
-        Ok(SecretString::new(self.secrets.remove(0)))
+        Ok(SecretString::from(self.secrets.remove(0)))
     }
 
     fn confirm(&mut self, _: &str) -> io::Result<bool> {
