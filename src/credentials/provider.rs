@@ -272,8 +272,8 @@ impl Inner {
             now + (self.timing.refresh_after)(fetched.lifetime, backoff::random_fraction());
         let credentials = Credentials::new(
             fetched.access_key_id,
-            fetched.secret_access_key.expose_secret().clone(),
-            Some(fetched.session_token.expose_secret().clone()),
+            fetched.secret_access_key.expose_secret().to_owned(),
+            Some(fetched.session_token.expose_secret().to_owned()),
             Some(expires_at),
             PROVIDER_NAME,
         );

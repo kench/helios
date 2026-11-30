@@ -263,7 +263,7 @@ impl TokenBackend for MockToken {
         if state.pin_status.locked {
             return Err(TokenError::PinLocked);
         }
-        if pin.expose_secret() != &state.pin {
+        if pin.expose_secret() != state.pin {
             return Err(TokenError::PinIncorrect);
         }
         state.logged_in = true;
@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn pin(value: &str) -> SecretString {
-        SecretString::new(value.to_owned())
+        SecretString::from(value)
     }
 
     fn verifies(key: &MockKey, digest: &Digest, raw: &RawSignature) -> bool {

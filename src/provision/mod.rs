@@ -9,7 +9,6 @@ pub mod verify;
 use std::fmt;
 use std::path::Path;
 
-use ::cryptoki::context::{CInitializeArgs, Pkcs11};
 use ::cryptoki::mechanism::Mechanism;
 use ::cryptoki::object::{Attribute, AttributeType, ObjectClass, ObjectHandle};
 use ::cryptoki::session::{Session, UserType};
@@ -169,7 +168,7 @@ impl ChallengePublicKey {
 pub struct ProvisionToken {
     session: Session,
     summary: TokenSummary,
-    _pkcs11: Pkcs11,
+    _pkcs11: crate::identity::cryptoki::Library,
 }
 
 impl fmt::Debug for ProvisionToken {
@@ -188,10 +187,7 @@ impl ProvisionToken {
     /// [`ProvisionError::Token`] if the module can't be loaded, or no single token has the
     /// label.
     pub fn open(module: &Path, label: &str) -> Result<Self, ProvisionError> {
-        let pkcs11 = Pkcs11::new(module).map_err(map_error)?;
-        pkcs11
-            .initialize(CInitializeArgs::OsThreads)
-            .map_err(map_error)?;
+        let pkcs11 = crate::identity::cryptoki::Library::open(module).map_err(map_error)?;
         let mut matches = Vec::new();
         for slot in pkcs11.get_slots_with_token().map_err(map_error)? {
             let info = pkcs11.get_token_info(slot).map_err(map_error)?;
