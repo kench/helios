@@ -19,7 +19,8 @@ shadow's `modules`.
 ## barcode
 
 Scans from the scanner's barcode engine (a Code CR8200 behind an FTDI FT231X, `0403:6015`), read
-only: Helios never writes to the engine and never touches the PIC32 lines that power it.
+only: Helios never writes to the engine and never touches the PIC32 lines that power it. Since
+0.20.0.
 
 - **Port:** `device = "auto"` finds the FT231X in sysfs (`usb_path` picks one if there are
   several), or names a path such as `/dev/ttyUSB0`. It's opened raw at `baud` (115200), 8N1, with
@@ -41,7 +42,7 @@ only: Helios never writes to the engine and never touches the PIC32 lines that p
 
 SOBA ticket check-in: each scan of a Bevy ticket (`<event>:<ticket>`, such as `1048:77047`) is
 recorded in SOBA's DynamoDB table `BarcodeScans` and looked up in `BevyTickets`,
-`TwitchAccountsBevyTickets` and `TwitchAccounts`, and the screen shows the result.
+`TwitchAccountsBevyTickets` and `TwitchAccounts`, and the screen shows the result. Since 0.20.0.
 
 - **Needs:** `[modules.barcode]` and `[modules.display]`, and AWS credentials for a role that may
   use those tables: the scanner's `helios-scanner-role-alias` (helios-cloud's `ScannerAccess`).
