@@ -5,6 +5,13 @@
 //! So a line is one `write` of a whole line, synced to the drive before the screen shows the
 //! result, and files are only ever appended to. A cut mid-write loses at most that line, and
 //! a damaged line is skipped when the files are read back.
+//!
+//! On the scanner only root can write the drive (INIT's system mounts it root-only, and the
+//! kernel ignores new permissions on a remount), so the lines go through a helper:
+//! `helios checkin-log serve`, which `autorun.sh` runs as root. Helios sends each line over a
+//! Unix socket ([`ScanLog::with_helper`]); the helper checks the file name and line
+//! ([`serve_request`]), appends and syncs it ([`append_line`]), and answers `ok`. Reading the
+//! files back needs no helper: they're readable by everyone.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
@@ -65,16 +72,33 @@ pub(crate) struct Queued {
     pub(crate) scan_time: i64,
 }
 
-/// The log's folder, and the time zone its dates and times are in.
+/// The longest line the helper takes, in bytes.
+const MAX_LINE: usize = 1024;
+/// How long Helios waits for the helper's answer.
+const HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The log's folder, the time zone its dates and times are in, and the helper's socket if
+/// lines go through one.
 #[derive(Debug, Clone)]
 pub(crate) struct ScanLog {
     dir: PathBuf,
     time_zone: TimeZone,
+    helper: Option<PathBuf>,
 }
 
 impl ScanLog {
     pub(crate) fn new(dir: PathBuf, time_zone: TimeZone) -> Self {
-        Self { dir, time_zone }
+        Self {
+            dir,
+            time_zone,
+            helper: None,
+        }
+    }
+
+    /// Lines go through the helper listening on `socket`.
+    pub(crate) fn with_helper(mut self, socket: PathBuf) -> Self {
+        self.helper = Some(socket);
+        self
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -99,27 +123,27 @@ impl ScanLog {
         self.dir.join(name)
     }
 
-    /// Appends `line` to its file, with a header if the file is new, and syncs it.
+    /// Appends `line` to its file, with a header if the file is new, synced to the drive:
+    /// directly, or through the helper.
     ///
     /// # Errors
     ///
-    /// The I/O error if the folder or file can't be written (no drive, read-only, full).
-    pub(crate) fn append(&self, line: &Line) -> io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
+    /// The I/O error if the folder or file can't be written (no drive, read-only, full), or
+    /// the helper's error.
+    pub(crate) async fn append(&self, line: &Line) -> io::Result<()> {
         let path = self.file(line);
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-        let mut text = String::new();
-        if file.metadata()?.len() == 0 {
-            text.push_str(HEADER);
-            text.push_str("\r\n");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let text = self.format(line);
+        match &self.helper {
+            None => append_line(&self.dir, &name, &text),
+            Some(socket) => tokio::time::timeout(HELPER_TIMEOUT, ask_helper(socket, &name, &text))
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the scan log helper didn't answer"))),
         }
-        text.push_str(&self.format(line));
-        text.push_str("\r\n");
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
     }
 
     /// The line's CSV text, without its line break.
@@ -246,4 +270,122 @@ pub(crate) fn parse(line: &str) -> Option<Vec<String>> {
     }
     fields.push(field);
     Some(fields)
+}
+
+/// Appends `text` (one CSV line, without its line break) to `dir/name`, with the header first
+/// if the file is new, and syncs the file. Used by Helios directly and by the helper.
+///
+/// # Errors
+///
+/// The I/O error if the folder or file can't be written.
+pub(crate) fn append_line(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(name))?;
+    let mut out = String::new();
+    if file.metadata()?.len() == 0 {
+        out.push_str(HEADER);
+        out.push_str("\r\n");
+    }
+    out.push_str(text);
+    out.push_str("\r\n");
+    file.write_all(out.as_bytes())?;
+    file.sync_all()
+}
+
+/// Whether `name` is a log file's name: `<yyyy-mm-dd>-<event>.csv` or `<yyyy-mm-dd>-other.csv`.
+pub(crate) fn valid_file_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".csv") else {
+        return false;
+    };
+    let digits =
+        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    let parts: Vec<&str> = stem.splitn(4, '-').collect();
+    let [year, month, day, rest] = parts.as_slice() else {
+        return false;
+    };
+    digits(year, 4)
+        && digits(month, 2)
+        && digits(day, 2)
+        && (*rest == "other"
+            || (!rest.is_empty() && rest.len() <= 10 && rest.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// One request to the helper: `{"file": "<name>", "line": "<csv line>"}`. Checks the name and
+/// the line (six fields, no line breaks, at most 1 KB), then appends it under `dir`.
+///
+/// # Errors
+///
+/// Why the request was refused or the line couldn't be written.
+pub(crate) fn serve_request(dir: &Path, request: &str) -> std::result::Result<(), String> {
+    let request: serde_json::Value =
+        serde_json::from_str(request).map_err(|_| "not a JSON request".to_owned())?;
+    let (Some(name), Some(line)) = (request["file"].as_str(), request["line"].as_str()) else {
+        return Err("the request needs file and line".to_owned());
+    };
+    if !valid_file_name(name) {
+        return Err(format!("{name:?} isn't a scan log file name"));
+    }
+    if line.len() > MAX_LINE || line.contains(['\r', '\n']) {
+        return Err("the line is too long or has a line break".to_owned());
+    }
+    if parse(line).is_none_or(|fields| fields.len() != 6) {
+        return Err("the line isn't six CSV fields".to_owned());
+    }
+    append_line(dir, name, line).map_err(|error| error.to_string())
+}
+
+/// Sends a line to the helper and waits for its answer.
+async fn ask_helper(socket: &Path, name: &str, text: &str) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut stream = tokio::net::UnixStream::connect(socket).await?;
+    let mut request = serde_json::json!({"file": name, "line": text}).to_string();
+    request.push('\n');
+    stream.write_all(request.as_bytes()).await?;
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer).await?;
+    match answer.trim_end() {
+        "ok" => Ok(()),
+        "" => Err(io::Error::other(
+            "the scan log helper closed the connection",
+        )),
+        other => Err(io::Error::other(
+            other.strip_prefix("error ").unwrap_or(other).to_owned(),
+        )),
+    }
+}
+
+/// The helper's loop for one connection: a request per line, each answered `ok` or
+/// `error <why>`. A line over 4 KB ends the connection.
+///
+/// # Errors
+///
+/// The I/O error if the connection fails.
+pub(crate) fn serve_connection(
+    dir: &Path,
+    stream: std::os::unix::net::UnixStream,
+) -> io::Result<()> {
+    use std::io::{BufRead as _, Read as _};
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = io::BufReader::new(stream.take(64 * 1024));
+    let mut request = String::new();
+    loop {
+        request.clear();
+        let read = reader.read_line(&mut request)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if read > 4096 || !request.ends_with('\n') {
+            writer.write_all(b"error request too long\n")?;
+            return Ok(());
+        }
+        let answer = match serve_request(dir, request.trim_end()) {
+            Ok(()) => "ok\n".to_owned(),
+            Err(why) => format!("error {why}\n"),
+        };
+        writer.write_all(answer.as_bytes())?;
+    }
 }

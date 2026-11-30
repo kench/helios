@@ -230,6 +230,9 @@ events = [1048]                  # the Bevy event IDs this scanner checks in (1 
 # display_s = 5                  # 1 to 60: how long a result shows
 # offline_queue = 500            # 0 (off) to 5000: scans kept while DynamoDB can't be reached
 # csv_dir = "/init/efad/mp_sd/checkins"   # the scan log on the USB drive; "" for none
+# The root helper that writes the log when Helios can't write the drive (the scanner's is
+# root-only): helios checkin-log serve, run by autorun.sh. "" (default): Helios writes it.
+# csv_helper = "/run/helios/checkin-log.sock"
 
 [modules.display]
 # Screens on a framebuffer (LLD 9): the scanner's 800x480 screen. Needs a build with the

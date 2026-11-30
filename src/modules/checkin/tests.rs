@@ -253,6 +253,10 @@ fn checks_its_settings() {
         ("events = [1]\ndisplay_s = 0", "display_s"),
         ("events = [1]\noffline_queue = 5001", "offline_queue"),
         ("events = [1]\ncsv_dir = \"checkins\"", "absolute path"),
+        (
+            "events = [1]\ncsv_helper = \"helper.sock\"",
+            "csv_helper must be an absolute path",
+        ),
     ] {
         let error = parse(text).unwrap().check().unwrap_err();
         assert!(error.contains(wanted), "{text}: {error}");
@@ -265,8 +269,8 @@ fn checks_its_settings() {
     );
 }
 
-#[test]
-fn writes_the_scan_log_as_csv() {
+#[tokio::test]
+async fn writes_the_scan_log_as_csv() {
     let dir = tempfile::tempdir().unwrap();
     let log = ScanLog::new(dir.path().join("checkins"), la());
     let line = Line {
@@ -280,13 +284,14 @@ fn writes_the_scan_log_as_csv() {
         log.format(&line),
         "2026-11-29T19:42:00-08:00,1796010120,1048,77047,1048:77047,checked_in"
     );
-    log.append(&line).unwrap();
+    log.append(&line).await.unwrap();
     log.append(&Line {
         scan_time: SCAN_TIME + 5,
         ticket: None,
         barcode: "a,\"b\"\nc".into(),
         result: log::Result::NotATicket,
     })
+    .await
     .unwrap();
     let event = std::fs::read_to_string(dir.path().join("checkins/2026-11-29-1048.csv")).unwrap();
     assert_eq!(
@@ -305,11 +310,11 @@ fn writes_the_scan_log_as_csv() {
 
     // A folder that can't be made is an error, not a panic.
     let blocked = ScanLog::new(dir.path().join("checkins/2026-11-29-1048.csv/x"), la());
-    assert!(blocked.append(&line).is_err());
+    assert!(blocked.append(&line).await.is_err());
 }
 
-#[test]
-fn reads_back_the_scans_still_queued() {
+#[tokio::test]
+async fn reads_back_the_scans_still_queued() {
     let dir = tempfile::tempdir().unwrap();
     let log = ScanLog::new(dir.path().to_owned(), la());
     let line = |offset: i64, ticket: i64, result| Line {
@@ -326,7 +331,7 @@ fn reads_back_the_scans_still_queued() {
         line(30, 1, log::Result::CheckedIn),
         line(-86_000, 4, log::Result::Queued),
     ] {
-        log.append(&line).unwrap();
+        log.append(&line).await.unwrap();
     }
     // A damaged last line (a power cut mid-write) is skipped.
     use std::io::Write as _;
@@ -994,4 +999,135 @@ async fn reports_a_scan_log_it_cannot_write() {
     assert!(setup.status().await["csv"]["error"].is_string());
     setup.cancel.cancel();
     setup.task.await.unwrap().unwrap();
+}
+
+#[test]
+fn the_helper_takes_only_log_lines_for_log_files() {
+    for good in [
+        "2026-11-29-1048.csv",
+        "2026-11-29-other.csv",
+        "2026-01-01-1234567890.csv",
+    ] {
+        assert!(log::valid_file_name(good), "{good}");
+    }
+    for bad in [
+        "../2026-11-29-1048.csv",
+        "2026-11-29-1048.csv/x",
+        "2026-11-29-1048.txt",
+        "2026-11-29-.csv",
+        "2026-11-29-10a8.csv",
+        "26-11-29-1048.csv",
+        "2026-11-29-12345678901.csv",
+        "autorun.sh",
+        "",
+    ] {
+        assert!(!log::valid_file_name(bad), "{bad}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let line = "2026-11-29T19:42:00-08:00,1796010120,1048,77047,1048:77047,checked_in";
+    let request = |file: &str, line: &str| json!({"file": file, "line": line}).to_string();
+    assert_eq!(
+        log::serve_request(dir.path(), &request("2026-11-29-1048.csv", line)),
+        Ok(())
+    );
+    let written = std::fs::read_to_string(dir.path().join("2026-11-29-1048.csv")).unwrap();
+    assert_eq!(written, format!("{}\r\n{line}\r\n", log::HEADER));
+    for (request, wanted) in [
+        ("not json".to_owned(), "not a JSON request"),
+        (
+            json!({"file": "2026-11-29-1048.csv"}).to_string(),
+            "needs file and line",
+        ),
+        (
+            request("../../etc/passwd", line),
+            "isn't a scan log file name",
+        ),
+        (request("2026-11-29-1048.csv", "a,b\nc,d,e,f"), "line break"),
+        (
+            request("2026-11-29-1048.csv", &"x".repeat(1025)),
+            "too long",
+        ),
+        (request("2026-11-29-1048.csv", "a,b,c"), "six CSV fields"),
+        (
+            request("2026-11-29-1048.csv", "a,\"b,c,d,e,f"),
+            "six CSV fields",
+        ),
+    ] {
+        let error = log::serve_request(dir.path(), &request).unwrap_err();
+        assert!(error.contains(wanted), "{request}: {error}");
+    }
+    // Writing fails cleanly when the folder can't be made.
+    let blocked = dir.path().join("2026-11-29-1048.csv");
+    assert!(log::serve_request(&blocked, &request("2026-11-29-1048.csv", line)).is_err());
+}
+
+#[test]
+fn the_helper_answers_each_request_on_a_connection() {
+    use std::io::{BufRead as _, Write as _};
+    let dir = tempfile::tempdir().unwrap();
+    let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+    let path = dir.path().to_owned();
+    let helper = std::thread::spawn(move || log::serve_connection(&path, server));
+    let mut writer = client.try_clone().unwrap();
+    let mut reader = std::io::BufReader::new(client);
+    let mut answer = String::new();
+    let line = "2026-11-29T19:42:00-08:00,1796010120,1048,77047,1048:77047,checked_in";
+    writeln!(
+        writer,
+        "{}",
+        json!({"file": "2026-11-29-1048.csv", "line": line})
+    )
+    .unwrap();
+    reader.read_line(&mut answer).unwrap();
+    assert_eq!(answer, "ok\n");
+    answer.clear();
+    writeln!(writer, "{}", json!({"file": "x.csv", "line": line})).unwrap();
+    reader.read_line(&mut answer).unwrap();
+    assert!(answer.starts_with("error "), "{answer}");
+    // An over-long request ends the connection.
+    answer.clear();
+    writeln!(writer, "{}", "x".repeat(5000)).unwrap();
+    reader.read_line(&mut answer).unwrap();
+    assert_eq!(answer, "error request too long\n");
+    helper.join().unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_the_scan_log_through_the_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("helper.sock");
+    let logs = dir.path().join("checkins");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let served = logs.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let _ = log::serve_connection(&served, stream.unwrap());
+        }
+    });
+    let scan_log = ScanLog::new(logs.clone(), la()).with_helper(socket.clone());
+    let line = Line {
+        scan_time: SCAN_TIME,
+        ticket: Some((1048, 77047)),
+        barcode: "1048:77047".into(),
+        result: log::Result::CheckedIn,
+    };
+    scan_log.append(&line).await.unwrap();
+    scan_log.append(&line).await.unwrap();
+    let written = std::fs::read_to_string(logs.join("2026-11-29-1048.csv")).unwrap();
+    assert_eq!(written.lines().count(), 3, "a header and two lines");
+    // Reading back needs no helper.
+    assert!(scan_log.queued(at(SCAN_TIME)).is_empty());
+
+    // The helper's refusal comes back as the error; no helper at all is an error too.
+    let refused = ScanLog::new(dir.path().join("x"), la()).with_helper(socket);
+    let bad = Line {
+        barcode: "a\u{7}".repeat(300),
+        ..line.clone()
+    };
+    assert!(
+        refused.append(&bad).await.is_ok(),
+        "control characters are dropped, not refused"
+    );
+    let none = ScanLog::new(logs, la()).with_helper(dir.path().join("none.sock"));
+    assert!(none.append(&line).await.is_err());
 }
