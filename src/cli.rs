@@ -44,6 +44,8 @@ struct Cli {
     command: Option<Command>,
 }
 
+#[cfg(feature = "module-checkin")]
+mod checkin;
 #[cfg(feature = "module-net")]
 mod net;
 mod token;
@@ -89,6 +91,10 @@ enum Command {
     #[cfg(feature = "module-web")]
     #[command(subcommand)]
     Web(web::Command),
+    /// The check-in's scan log helper (LLD 14): `serve`, as root.
+    #[cfg(feature = "module-checkin")]
+    #[command(subcommand)]
+    CheckinLog(checkin::Command),
 }
 
 #[derive(Debug, clap::Args)]
@@ -359,6 +365,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>, console: &mut dyn Console) 
         Some(Command::StreamDaemon) => return crate::modules::stream::daemon::main(&cli.config),
         #[cfg(feature = "module-web")]
         Some(Command::Web(command)) => web::run(command, console),
+        #[cfg(feature = "module-checkin")]
+        Some(Command::CheckinLog(command)) => checkin::run(command, console),
     };
     match result {
         Ok(()) => EXIT_OK,

@@ -60,6 +60,10 @@ recorded in SOBA's DynamoDB table `BarcodeScans` and looked up in `BevyTickets`,
 - **Scan log** (`csv_dir`, the USB drive's `checkins/`): one CSV per day and event
   (`2026-11-29-1048.csv`), one line per scan, synced to the drive at once: `scan_time`,
   `scan_time_unix`, `event_id`, `ticket_id`, `barcode`, `result`. No names or Twitch details.
+  On the scanner only root can write the drive, so `csv_helper` names the socket of the root
+  helper, `helios checkin-log serve --dir <csv_dir> --socket <path> --socket-gid <helios>`,
+  which `autorun.sh` runs. It only appends six-field lines to `<date>-<event>.csv` files under
+  its folder, syncing each one.
 - **Privacy:** names and Twitch details are only shown, never logged, published or kept. The
   `checkin` shadow and the log have counts and ticket numbers only.
 - **Commands:** `checkin.status`, `checkin.events`.

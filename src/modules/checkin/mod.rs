@@ -67,6 +67,9 @@ pub struct CheckinSettings {
     offline_queue: usize,
     /// The scan log's folder on the USB drive; empty: no log.
     csv_dir: String,
+    /// The socket of the root helper that writes the log (`helios checkin-log serve`), when
+    /// Helios can't write the drive itself; empty: Helios writes it directly.
+    csv_helper: String,
 }
 
 impl Default for CheckinSettings {
@@ -82,6 +85,7 @@ impl Default for CheckinSettings {
             display_s: 5,
             offline_queue: 500,
             csv_dir: "/init/efad/mp_sd/checkins".into(),
+            csv_helper: String::new(),
         }
     }
 }
@@ -124,6 +128,9 @@ impl CheckinSettings {
         }
         if !self.csv_dir.is_empty() && !std::path::Path::new(&self.csv_dir).is_absolute() {
             return Err("modules.checkin.csv_dir must be an absolute path, or \"\"".into());
+        }
+        if !self.csv_helper.is_empty() && !std::path::Path::new(&self.csv_helper).is_absolute() {
+            return Err("modules.checkin.csv_helper must be an absolute path, or \"\"".into());
         }
         Ok(self.enabled.then_some(self))
     }
@@ -269,10 +276,15 @@ fn ticket_hash(event: i64, ticket: i64) -> String {
 impl CheckinModule {
     fn scan_log(&self) -> Option<log::ScanLog> {
         (!self.settings.csv_dir.is_empty()).then(|| {
-            log::ScanLog::new(
+            let scan_log = log::ScanLog::new(
                 PathBuf::from(&self.settings.csv_dir),
                 self.time_zone.clone(),
-            )
+            );
+            if self.settings.csv_helper.is_empty() {
+                scan_log
+            } else {
+                scan_log.with_helper(PathBuf::from(&self.settings.csv_helper))
+            }
         })
     }
 
@@ -426,7 +438,8 @@ impl CheckinModule {
                     barcode: code,
                     result,
                 },
-            );
+            )
+            .await;
         }
         shown
     }
@@ -577,13 +590,14 @@ impl CheckinModule {
                         barcode: pending.barcode,
                         result,
                     },
-                );
+                )
+                .await;
             }
         }
     }
 
-    fn log(&self, state: &mut State, scan_log: &log::ScanLog, line: &log::Line) {
-        match scan_log.append(line) {
+    async fn log(&self, state: &mut State, scan_log: &log::ScanLog, line: &log::Line) {
+        match scan_log.append(line).await {
             Ok(()) => state.log_error = None,
             Err(error) => {
                 if state.log_error.is_none() {
