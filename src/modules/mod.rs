@@ -2,6 +2,7 @@
 //! the framework that runs them (LLD 5, section 14; LLD 8, section 3).
 //!
 //! - `barcode`: scans from the scanner's barcode engine (LLD 8).
+//! - `checkin`: SOBA ticket check-in from the barcode module's scans (LLD 14).
 //! - `display`: screens on the scanner's framebuffer (LLD 9).
 //! - `usb`: USB devices arriving and leaving, from kernel uevents and sysfs (LLD 5).
 //! - `stream`: video streams to SRT listeners through ffmpeg (LLD 4).
@@ -9,7 +10,7 @@
 //! - `gps`: the position, from gpsd (LLD 10).
 //! - `web`: the console, served by the board for phones on the same network (LLD 13).
 //!
-//! Each module is behind a Cargo feature (`module-barcode`, `module-display`, `module-usb`, `module-stream`,
+//! Each module is behind a Cargo feature (`module-barcode`, `module-checkin`, `module-display`, `module-usb`, `module-stream`,
 //! `module-net`, `module-gps`, `module-web`), off by default, so a device's build
 //! carries only the modules it uses. In a build without it, the module's config section is
 //! reported as unused, like any other unknown section.
@@ -33,6 +34,8 @@ use crate::router::PendingCommand;
 
 #[cfg(feature = "module-barcode")]
 pub mod barcode;
+#[cfg(feature = "module-checkin")]
+pub mod checkin;
 #[cfg(feature = "module-display")]
 pub mod display;
 #[cfg(feature = "module-gps")]

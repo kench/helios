@@ -101,6 +101,9 @@ pub struct Config {
     /// The `[modules.barcode]` settings, when it's enabled (LLD 8).
     #[cfg(feature = "module-barcode")]
     pub barcode: Option<crate::modules::barcode::BarcodeSettings>,
+    /// The `[modules.checkin]` settings, when it's enabled (LLD 14).
+    #[cfg(feature = "module-checkin")]
+    pub checkin: Option<crate::modules::checkin::CheckinSettings>,
     /// The `[modules.display]` settings, when it's enabled (LLD 9).
     #[cfg(feature = "module-display")]
     pub display: Option<DisplaySettings>,
@@ -160,6 +163,8 @@ struct File {
 /// `[modules.*]`: the ones this build has, and the rest, which are ignored.
 #[derive(Debug, Default, Deserialize)]
 struct ModulesSection {
+    #[cfg(feature = "module-checkin")]
+    checkin: Option<crate::modules::checkin::CheckinSettings>,
     #[cfg(feature = "module-barcode")]
     barcode: Option<crate::modules::barcode::BarcodeSettings>,
     #[cfg(feature = "module-usb")]
@@ -360,6 +365,13 @@ impl File {
                 .modules
                 .barcode
                 .map(crate::modules::barcode::BarcodeSettings::check)
+                .transpose()?
+                .flatten(),
+            #[cfg(feature = "module-checkin")]
+            checkin: self
+                .modules
+                .checkin
+                .map(crate::modules::checkin::CheckinSettings::check)
                 .transpose()?
                 .flatten(),
             #[cfg(feature = "module-display")]

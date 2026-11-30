@@ -201,6 +201,12 @@ impl Default for BarcodeHandle {
 }
 
 impl BarcodeHandle {
+    /// For tests of subscribers: sends `scan` as if the engine had read it.
+    #[cfg(all(test, feature = "module-checkin"))]
+    pub(crate) fn publish(&self, scan: ScanEvent) {
+        let _ = self.scans.send(scan);
+    }
+
     /// Scans from now on. A subscriber that falls more than 16 scans behind misses the oldest.
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<ScanEvent> {

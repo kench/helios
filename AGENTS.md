@@ -11,6 +11,7 @@ Project Status and Handoff", then read the High-Level Design and the LLD for you
 - LLD 4: stream;
 - LLD 5: usb;
 - LLD 8: barcode;
+- LLD 14: ticket check-in (checkin);
 - LLD 9: display;
 - LLD 10: gps.
 
@@ -22,7 +23,7 @@ src/credentials/  AWS credentials (AWS IoT credentials provider)
 src/mqtt/         connection manager, envelopes, shadows
 src/router/       commands; CommandTransport (custom topics, AWS IoT commands)
 src/clock/        clock checks
-src/modules/      barcode, display, usb, stream, net, gps; the Module trait and the supervisor
+src/modules/      barcode, checkin, display, usb, stream, net, gps; the Module trait and the supervisor
 src/provision/    `helios provision`
 src/service.rs    wires it all together
 contract/         submodule: helios-contract (API model, test vectors)

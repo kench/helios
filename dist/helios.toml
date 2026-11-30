@@ -215,6 +215,22 @@ enabled = false
 # max_scans_per_s = 10       # 1 to 100
 # report = "data"            # "data" (the text), "hash" (length and SHA-256 only) or "none"
 
+[modules.checkin]
+# SOBA ticket check-in (LLD 14): needs a Helios built with --features module-checkin, and
+# [modules.barcode] and [modules.display] enabled. Each Bevy ticket scan is recorded in DynamoDB
+# BarcodeScans and the screen shows who it is. [aws] role_alias must be the scanner's
+# helios-scanner-role-alias.
+enabled = false
+events = [1048]                  # the Bevy event IDs this scanner checks in (1 to 10)
+# region = "us-west-2"
+# scans_table = "BarcodeScans"
+# tickets_table = "BevyTickets"
+# registrations_table = "TwitchAccountsBevyTickets"
+# accounts_table = "TwitchAccounts"
+# display_s = 5                  # 1 to 60: how long a result shows
+# offline_queue = 500            # 0 (off) to 5000: scans kept while DynamoDB can't be reached
+# csv_dir = "/init/efad/mp_sd/checkins"   # the scan log on the USB drive; "" for none
+
 [modules.display]
 # Screens on a framebuffer (LLD 9): the scanner's 800x480 screen. Needs a build with the
 # module-display Cargo feature; other builds log this section as unused. Needs the video group

@@ -101,6 +101,8 @@ module-net = []
 module-gps = ["tokio/io-util"]
 # The barcode module (LLD 8): scans from the scanner's barcode engine, read-only. Scanner only.
 module-barcode = ["rustix/event"]
+# The check-in module (LLD 14): SOBA ticket check-in from scans, on the scanner.
+module-checkin = ["module-barcode", "module-display"]
 # The web module (LLD 13): the console, served by the board for phones on the same network.
 module-web = ["dep:argon2", "hyper/server", "hyper-util/server"]
 

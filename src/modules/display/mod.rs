@@ -529,7 +529,20 @@ fn idle_request(args: &Value, configured: &Screen) -> Result<Screen, String> {
             if !fields.is_object() {
                 return Err(format!("the {template} screen's fields must be an object"));
             }
-            Screen::parse(template, fields)
+            let screen = Screen::parse(template, fields)?;
+            if matches!(
+                screen,
+                Screen::Result {
+                    outcome: templates::ResultOutcome::Warning,
+                    ..
+                }
+            ) {
+                return Err(
+                    "an idle result's outcome is accepted or rejected (warning is for display.show)"
+                        .to_owned(),
+                );
+            }
+            Ok(screen)
         }
         _ => Err("idle is {\"set\": screen} or {\"configured\": {}}".to_owned()),
     }
