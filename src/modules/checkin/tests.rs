@@ -872,21 +872,30 @@ async fn checks_tickets_in_and_shows_who_they_are() {
 #[tokio::test]
 async fn queues_scans_while_offline_and_records_them_later() {
     let dir = tempfile::tempdir().unwrap();
+    // Recent, not SCAN_TIME: a restart reads back only today's and yesterday's log files.
+    let scan_time = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+        - 60;
     let tables = Arc::new(fake_tables());
     tables.fail(Some(CallError::Retry("no connection".into())));
     let mut setup = start_with(Arc::clone(&tables), dir.path(), Duration::from_millis(100));
     setup.first_report().await;
 
-    let shown = setup.scan("1048:77047", SCAN_TIME).await;
+    let shown = setup.scan("1048:77047", scan_time).await;
     assert_eq!(
         (shown["outcome"].as_str(), shown["title"].as_str()),
         (Some("warning"), Some("Saved, not checked"))
     );
     // The same ticket again isn't queued twice; the queue holds 3, dropping the oldest.
-    setup.scan("1048:77047", SCAN_TIME + 1).await;
+    setup.scan("1048:77047", scan_time + 1).await;
     for (offset, ticket) in [(2, 1), (3, 2), (4, 3)] {
         setup
-            .scan(&format!("1048:{ticket}"), SCAN_TIME + offset)
+            .scan(&format!("1048:{ticket}"), scan_time + offset)
             .await;
     }
     let status = setup.status().await;
@@ -906,7 +915,7 @@ async fn queues_scans_while_offline_and_records_them_later() {
     .await
     .unwrap();
     let scans = tables.scans.lock().unwrap().clone();
-    assert_eq!(scans.get(&(1048, 1)), Some(&(SCAN_TIME + 2)));
+    assert_eq!(scans.get(&(1048, 1)), Some(&(scan_time + 2)));
     assert!(
         !scans.contains_key(&(1048, 77047)),
         "dropped from memory, still queued in the log"
