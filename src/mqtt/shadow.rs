@@ -65,6 +65,10 @@ enum Request {
         shadow: String,
         reply: oneshot::Sender<Option<Map<String, Value>>>,
     },
+    Version {
+        shadow: String,
+        reply: oneshot::Sender<Option<u64>>,
+    },
 }
 
 impl ShadowHandle {
@@ -84,6 +88,19 @@ impl ShadowHandle {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Latest {
+                shadow: shadow.to_owned(),
+                reply,
+            })
+            .ok()?;
+        answer.await.ok().flatten()
+    }
+
+    /// The version of `shadow` the service last confirmed, in an `accepted` reply to an update or
+    /// get, or `None` if it hasn't confirmed one since Helios started (or the manager stopped).
+    pub async fn version(&self, shadow: &str) -> Option<u64> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Version {
                 shadow: shadow.to_owned(),
                 reply,
             })
@@ -175,6 +192,8 @@ struct Shadow {
     /// The update waiting for a reply.
     in_flight: Option<InFlight>,
     last_sent: Option<Instant>,
+    /// The version the service last confirmed.
+    version: Option<u64>,
 }
 
 struct Manager {
@@ -247,6 +266,9 @@ impl Manager {
                     .map(|entry| entry.reported.clone());
                 let _ = reply.send(latest);
             }
+            Request::Version { shadow, reply } => {
+                let _ = reply.send(self.shadows.get(&shadow).and_then(|entry| entry.version));
+            }
             Request::Report { shadow, reported } => {
                 let entry = self.shadows.entry(shadow.clone()).or_default();
                 let first = entry.reported.is_empty() && entry.last_sent.is_none();
@@ -289,6 +311,12 @@ impl Manager {
             .in_flight
             .as_ref()
             .is_some_and(|in_flight| token == Some(in_flight.token.as_str()));
+        if topic.result == "accepted"
+            && let Some(version) = document["version"].as_u64()
+        {
+            // Replies can cross: keep the newest.
+            shadow.version = Some(shadow.version.map_or(version, |known| known.max(version)));
+        }
         match (topic.operation, topic.result) {
             ("update", "accepted") if ours => {
                 if let Some(in_flight) = shadow.in_flight.take() {
@@ -419,6 +447,10 @@ impl ShadowHandle {
                     }
                     Request::Latest { shadow, reply } => {
                         let _ = reply.send(latest.get(&shadow).cloned());
+                    }
+                    // No service, so no version.
+                    Request::Version { reply, .. } => {
+                        let _ = reply.send(None);
                     }
                 }
             }

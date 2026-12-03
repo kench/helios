@@ -312,9 +312,15 @@ async fn stream_change(
             }
             let status = result.get("status").unwrap_or(&result);
             let report = device.report("stream").await;
+            // Required by the contract (deprecated): the `stream` shadow's version, as the cloud
+            // last confirmed it. 0 if it hasn't since Helios started, as on a board offline.
+            let version = device.shadows.version("stream").await.unwrap_or(0);
             Answer::ok(
                 202,
-                json!({ "stream": reports::stream_after(report.as_ref(), stream, status) }),
+                json!({
+                    "stream": reports::stream_after(report.as_ref(), stream, status),
+                    "shadowVersion": version,
+                }),
             )
         }
         Outcome::Err { code, message } => match code.as_str() {

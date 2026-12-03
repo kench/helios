@@ -189,6 +189,8 @@ async fn starts_a_stream_with_a_local_command_and_shows_it_after() {
         answered.body["stream"]["reported"]["since"],
         "2026-11-27T07:20:00Z"
     );
+    // The contract requires it; with no cloud to confirm a version, it's 0.
+    assert_eq!(answered.body["shadowVersion"], 0);
 }
 
 #[tokio::test]

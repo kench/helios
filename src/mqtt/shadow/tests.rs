@@ -156,6 +156,56 @@ async fn sends_one_update_at_a_time_and_coalesces_changes() {
     assert_eq!(second["state"]["reported"]["n"], 3);
 }
 
+/// `shadow`'s version once the manager has handled the replies sent so far: replies and requests
+/// arrive on separate channels, so a reply sent just now may not be handled yet.
+async fn settled_version(setup: &Setup, shadow: &str, expected: Option<u64>) -> Option<u64> {
+    for _ in 0..50 {
+        let version = setup.shadows.version(shadow).await;
+        if version == expected {
+            return version;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    setup.shadows.version(shadow).await
+}
+
+#[tokio::test]
+async fn keeps_the_newest_version_the_service_confirms() {
+    let mut setup = setup();
+    assert_eq!(setup.shadows.version("helios").await, None);
+    connect(&setup, 1);
+    setup.shadows.report("helios", map(json!({"n": 1})));
+    let first = next_update(&mut setup).await;
+    assert_eq!(
+        setup.shadows.version("helios").await,
+        None,
+        "not confirmed yet"
+    );
+
+    reply(
+        &setup,
+        "update/accepted",
+        json!({"clientToken": first["clientToken"], "version": 7}),
+    )
+    .await;
+    assert_eq!(settled_version(&setup, "helios", Some(7)).await, Some(7));
+    // Replies are handled in order. A get's reply that crossed the update's is older, and
+    // ignored; rejections carry no version of the shadow.
+    reply(&setup, "get/accepted", json!({"state": {}, "version": 6})).await;
+    reply(
+        &setup,
+        "update/rejected",
+        json!({"code": 400, "version": 12}),
+    )
+    .await;
+    reply(&setup, "get/accepted", json!({"state": {}, "version": 9})).await;
+    assert_eq!(settled_version(&setup, "helios", Some(9)).await, Some(9));
+    reply(&setup, "get/accepted", json!({"state": {}, "version": 8})).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(setup.shadows.version("helios").await, Some(9));
+    assert_eq!(setup.shadows.version("gps").await, None);
+}
+
 #[tokio::test]
 async fn ignores_replies_to_other_updates() {
     let mut setup = setup();
@@ -551,5 +601,10 @@ async fn a_detached_handle_gives_its_latest_reports_too() {
     assert_eq!(
         shadows.latest("net").await,
         Some(map(json!({"interfaces": {}})))
+    );
+    assert_eq!(
+        shadows.version("net").await,
+        None,
+        "no service to confirm one"
     );
 }
