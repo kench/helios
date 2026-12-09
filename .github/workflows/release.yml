@@ -78,7 +78,9 @@ jobs:
       # The licences of the crates linked into Helios, for /usr/share/doc/helios/ (about.toml).
       # The same command as the Notices workflow, which checks it on dependency changes.
       - name: Third-party notices
-        run: cargo about generate --locked --all-features about.hbs -o target/THIRD-PARTY-NOTICES
+        run: |
+          mkdir -p target
+          cargo about generate --locked --all-features about.hbs -o target/THIRD-PARTY-NOTICES
 
       - name: Package
         # The release profile already strips (Cargo.toml); the runner has no arm64 strip.

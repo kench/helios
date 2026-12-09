@@ -43,4 +43,6 @@ jobs:
         run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
 
       - name: Generate the notices
-        run: cargo about generate --locked --all-features about.hbs -o target/THIRD-PARTY-NOTICES
+        run: |
+          mkdir -p target
+          cargo about generate --locked --all-features about.hbs -o target/THIRD-PARTY-NOTICES
