@@ -191,15 +191,16 @@ pub fn root_store_from_pem(pem: &[u8]) -> Result<RootCertStore, TlsError> {
     Ok(roots)
 }
 
-/// The crypto provider: `ring`, which cross-compiles without CMake (LLD 1, section 4.4).
+/// The crypto provider: `aws-lc-rs`, rustls's default, whose key exchange starts with the
+/// post-quantum hybrid X25519MLKEM768 and falls back to X25519 and the NIST curves for servers
+/// without it (LLD 1, section 4.4).
 ///
-/// rustls 0.23.48 deprecated `ring::default_provider` because `ring` has no post-quantum key
-/// exchange; that needs `aws-lc-rs` and so CMake on the board builds. `ring` stays until that
-/// decision changes.
+/// It replaced `ring`, which rustls 0.23.48 deprecated for lacking post-quantum key exchange.
+/// `aws-lc-sys` builds with the C compiler `cargo zigbuild` provides and its pre-generated
+/// bindings, so the cross builds still need no CMake, NASM or bindgen.
 #[must_use]
-#[allow(deprecated)]
 pub fn crypto_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// A client config that verifies servers against `roots` and presents whatever identity
@@ -503,6 +504,20 @@ mod tests {
         let roots = root_store_from_pem(ca("root").pem.as_bytes()).unwrap();
         let config = client_config(roots, Arc::new(Resolver::new()), Alpn::Http1).unwrap();
         assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
+    }
+
+    #[test]
+    fn offers_post_quantum_key_exchange_first() {
+        let groups: Vec<_> = crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(groups.first(), Some(&rustls::NamedGroup::X25519MLKEM768));
+        assert!(
+            groups.contains(&rustls::NamedGroup::X25519),
+            "fallback for older servers"
+        );
     }
 
     #[test]
