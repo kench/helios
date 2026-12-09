@@ -1,0 +1,21 @@
+# cargo-about: the third-party notices shipped with Helios (/usr/share/doc/helios/THIRD-PARTY-NOTICES).
+# Only what's linked into the binary counts: dev and build dependencies aren't shipped.
+# A dependency under a licence not listed here fails the notices check (.github/workflows/notices.yml).
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+targets = [
+    "aarch64-unknown-linux-gnu",
+    "armv7-unknown-linux-gnueabihf",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
