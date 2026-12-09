@@ -192,7 +192,12 @@ pub fn root_store_from_pem(pem: &[u8]) -> Result<RootCertStore, TlsError> {
 }
 
 /// The crypto provider: `ring`, which cross-compiles without CMake (LLD 1, section 4.4).
+///
+/// rustls 0.23.48 deprecated `ring::default_provider` because `ring` has no post-quantum key
+/// exchange; that needs `aws-lc-rs` and so CMake on the board builds. `ring` stays until that
+/// decision changes.
 #[must_use]
+#[allow(deprecated)]
 pub fn crypto_provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
