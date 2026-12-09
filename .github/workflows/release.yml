@@ -33,6 +33,7 @@ env:
   ZIG_VERSION: 0.14.1
   CARGO_ZIGBUILD_VERSION: 0.24.1
   CARGO_DEB_VERSION: 3.6.3
+  CARGO_ABOUT_VERSION: 0.9.3
 
 jobs:
   build:
@@ -64,14 +65,22 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
 
-      - name: Install zig, cargo-zigbuild and cargo-deb
+      - name: Install zig, cargo-zigbuild, cargo-deb and cargo-about
         run: |
           python3 -m pip install --user "ziglang==$ZIG_VERSION"
           cargo install --locked cargo-zigbuild --version "$CARGO_ZIGBUILD_VERSION"
           cargo install --locked cargo-deb --version "$CARGO_DEB_VERSION"
+          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
 
       - name: Build
         run: cargo zigbuild --locked --release --target "$TARGET.$GLIBC" --features "$FEATURES"
+
+      # The licences of the crates linked into Helios, for /usr/share/doc/helios/ (about.toml).
+      # The same command as the Notices workflow, which checks it on dependency changes.
+      - name: Third-party notices
+        run: |
+          mkdir -p target
+          cargo about generate --locked --all-features about.hbs -o target/THIRD-PARTY-NOTICES
 
       - name: Package
         # The release profile already strips (Cargo.toml); the runner has no arm64 strip.

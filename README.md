@@ -115,7 +115,8 @@ codes: 0 for success, 1 for an error, 78 for a configuration error.
 
 [`release.yml`](.github/workflows/release.yml) then:
 - checks that the tag matches the version and is on `main`;
-- builds the arm64 package (`cargo zigbuild` against glibc 2.31, then `cargo deb`);
+- builds the arm64 package (`cargo zigbuild` against glibc 2.31, the third-party notices with
+  `cargo about generate` (`about.toml`), then `cargo deb`);
 - publishes it to the APT repository from helios-cloud's `AptRepository` stack.
 
 A version can't be republished with different contents, so if a release fails, release the next

@@ -1,0 +1,48 @@
+# Checks that the third-party notices still generate (release.yml ships them in the package) when
+# the dependencies or the cargo-about config change, so a dependency under a licence about.toml
+# doesn't accept fails its pull request instead of a release.
+name: Notices
+
+on:
+  pull_request:
+    paths: [Cargo.lock, Cargo.toml, about.toml, about.hbs, .github/workflows/notices.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same as release.yml.
+  CARGO_ABOUT_VERSION: 0.9.3
+
+jobs:
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - name: Cache cargo-about
+        id: cargo-about-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-${{ runner.os }}-${{ env.CARGO_ABOUT_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      - name: Install cargo-about
+        if: steps.cargo-about-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+
+      - name: Generate the notices
+        run: |
+          mkdir -p target
+          cargo about generate --locked --all-features about.hbs -o target/THIRD-PARTY-NOTICES
