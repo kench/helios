@@ -18,7 +18,8 @@ User=helios
 ExecStartPre=/usr/bin/helios token prepare --source /etc/helios/softhsm2.conf
 ExecStart=/usr/bin/helios
 # /run/helios/token: the token's working copy and its SoftHSM config, removed when Helios stops.
-RuntimeDirectory=helios/token
+# /run/helios/power: the power module's request, which helios-power.path watches.
+RuntimeDirectory=helios/token helios/power
 RuntimeDirectoryMode=0700
 # /var/lib/helios: the Wi-Fi networks Helios keeps (wifi/networks.json), read by helios-wifi.service.
 StateDirectory=helios

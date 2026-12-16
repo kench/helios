@@ -48,6 +48,7 @@ struct Cli {
 mod checkin;
 #[cfg(feature = "module-net")]
 mod net;
+mod power;
 mod token;
 #[cfg(feature = "module-usb")]
 mod usb;
@@ -78,6 +79,9 @@ enum Command {
     /// this when they change).
     #[cfg(feature = "module-net")]
     WifiApply,
+    /// Restart or power off the device as the power module asked, as root (helios-power.service
+    /// runs this when Helios leaves a request).
+    PowerApply,
     /// Set up and inspect the device's token.
     Provision(ProvisionArgs),
     /// The token's working copy (LLD 1, section 4.12): helios.service runs `token prepare`.
@@ -352,6 +356,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>, console: &mut dyn Console) 
     let result = match cli.command {
         None => return crate::service::main(&cli.config),
         Some(Command::Provision(args)) => provision(&args, console),
+        Some(Command::PowerApply) => power::apply(console.out()),
         Some(Command::Token(command)) => token::run(command, &cli.config, console),
         #[cfg(feature = "module-usb")]
         Some(Command::Usb(command)) => usb::run(command, console.out()),

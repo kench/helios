@@ -288,6 +288,11 @@ impl Service {
             mqtt.status(),
             started,
         );
+        let power_commands = crate::router::power::start(
+            router.register(crate::router::power::MODULE),
+            shadows.clone(),
+            crate::router::power::Settings::new(platform.boot_id.clone()),
+        );
         #[allow(
             unused_mut,
             reason = "which modules there are depends on Cargo features"
@@ -438,6 +443,7 @@ impl Service {
                 reporter,
                 router_task,
                 helios_commands,
+                power_commands,
                 clock_task,
             ],
             modules,

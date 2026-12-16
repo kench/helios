@@ -20,6 +20,7 @@ use crate::mqtt::manager::{Incoming, MqttHandle};
 
 pub mod aws_commands;
 pub mod helios;
+pub mod power;
 pub mod topics;
 
 /// Shared error codes (LLD 2, section 3).
@@ -182,15 +183,7 @@ impl PendingCommand {
     }
 
     /// A command for module tests, with the channel its answer arrives on.
-    #[cfg(all(
-        test,
-        any(
-            feature = "module-display",
-            feature = "module-usb",
-            feature = "module-net",
-            feature = "module-barcode"
-        )
-    ))]
+    #[cfg(test)]
     pub(crate) fn for_test(
         module: &str,
         name: &str,
