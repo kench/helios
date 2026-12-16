@@ -1,0 +1,18 @@
+# Helios power: carries out the request Helios left in /run/helios/power/request (started by
+# helios-power.path). `helios power-apply` removes the request, checks it's from this boot and
+# fresh, waits the few seconds Helios asked for so its answer gets out, syncs, then runs
+# `systemctl reboot` or `systemctl poweroff`.
+
+[Unit]
+Description=Restart or power off as Helios asked
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/helios power-apply
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0

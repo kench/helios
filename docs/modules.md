@@ -292,3 +292,18 @@ package (`--features module-web`).
   (`/usr/share/helios/avahi/helios-console.service`) for DNS-SD browsers.
 - **Audit:** every sign-in and change is logged (target `helios::audit`), never a body.
 - **Shadow `web`:** its name, address, and whether the console's files are installed.
+
+## Built-in commands
+
+Not modules: Helios always answers these, on every device.
+
+- **`helios.ping`:** the Helios version, the uptime and the MQTT session number.
+- **`power.reboot` and `power.poweroff`** (AWS IoT commands `helios-power-reboot-v1` and
+  `helios-power-poweroff-v1`; the Control API's `RebootDevice` and `PowerOffDevice`):
+  `{"force": bool}`. Without `force`, they refuse (`accepted: false`, with `live_streams`) while
+  any stream in the `stream` shadow is wanted live or running. Otherwise Helios answers at once
+  (`accepted`, `action`, `at`) and leaves a request in `/run/helios/power/request`; root's
+  `helios-power.path` starts `helios-power.service`, whose `helios power-apply` removes it,
+  checks it's from this boot and fresh, waits until `at` (5 s), syncs and runs `systemctl reboot`
+  or `systemctl poweroff`. A command while one is on its way gets that one's answer. Without
+  `helios-power.path` nothing happens, and after a minute Helios takes power commands again.

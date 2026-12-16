@@ -1,0 +1,14 @@
+# Helios power: restarts or powers off the device when the Control API asks (RebootDevice,
+# PowerOffDevice; Helios's power.reboot and power.poweroff), by starting helios-power.service.
+# Helios runs unprivileged, so it only leaves a request in its runtime directory (a tmpfs, so a
+# request never outlives its boot); the service carries it out as root.
+
+[Unit]
+Description=Watch for Helios's power requests
+
+[Path]
+PathExists=/run/helios/power/request
+Unit=helios-power.service
+
+[Install]
+WantedBy=paths.target

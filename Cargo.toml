@@ -39,6 +39,8 @@ assets = [
     ["dist/systemd/helios-firewall.service", "lib/systemd/system/", "644"],
     ["dist/systemd/helios-wifi.path", "lib/systemd/system/", "644"],
     ["dist/systemd/helios-wifi.service", "lib/systemd/system/", "644"],
+    ["dist/systemd/helios-power.path", "lib/systemd/system/", "644"],
+    ["dist/systemd/helios-power.service", "lib/systemd/system/", "644"],
     ["dist/systemd/helios-routes.service", "lib/systemd/system/", "644"],
     ["dist/iproute2/helios.conf", "etc/iproute2/rt_protos.d/", "644"],
     ["dist/systemd/gpsd.socket.d/helios.conf", "lib/systemd/system/gpsd.socket.d/", "644"],
