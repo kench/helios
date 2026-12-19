@@ -7,7 +7,8 @@
 #   vars.APT_BUCKET                 helios-cloud output AptBucketName
 #   vars.APT_DISTRIBUTION_ID        helios-cloud output AptDistributionId
 #   vars.APT_PUBLISHER_ROLE_ARN     helios-cloud output AptPublisherRoleArn
-# The publisher role trusts only this repository's v* tags (GitHub OIDC, immutable subject).
+# The publisher role trusts only this repository's v* tags (GitHub OIDC, immutable subject), and
+# may only read and write pool/main/h/helios/, dists/stable/ and keys/helios-archive-keyring.asc.
 name: Release
 
 on:
@@ -124,8 +125,12 @@ jobs:
           key=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
           echo "KEY_ID=$key" >>"$GITHUB_ENV"
 
+      # Only Helios's own pool: the publisher role may read nothing else (the other suites
+      # belong to helios-packages and helios-console), and the index covers only this.
       - name: Fetch the published packages
-        run: aws s3 sync --only-show-errors "s3://${{ vars.APT_BUCKET }}/pool" repo/pool
+        run: |
+          aws s3 sync --only-show-errors "s3://${{ vars.APT_BUCKET }}/pool/main/h/helios" \
+            repo/pool/main/h/helios
 
       - name: Build and sign the repository
         run: .github/scripts/build-apt-repo.sh repo "$KEY_ID" dist-deb/*.deb
