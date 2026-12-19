@@ -1,0 +1,58 @@
+# Checks that sbom.cdx.json (the CycloneDX SBOM, from .github/scripts/sbom.sh) is current when the
+# dependencies, Helios's version or the script change, so a pull request that changes them
+# updates the SBOM in the same change.
+name: SBOM
+
+on:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - sbom.cdx.json
+      - .github/scripts/sbom.sh
+      - .github/workflows/sbom.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_CYCLONEDX_VERSION: 0.5.10
+
+jobs:
+  sbom:
+    name: SBOM is current
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - name: Cache cargo-cyclonedx
+        id: cargo-cyclonedx-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-cyclonedx
+          key: cargo-cyclonedx-${{ runner.os }}-${{ env.CARGO_CYCLONEDX_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      - name: Install cargo-cyclonedx
+        if: steps.cargo-cyclonedx-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
+
+      - name: Regenerate the SBOM
+        run: .github/scripts/sbom.sh
+
+      - name: Check it matches the committed one
+        run: |
+          if [ -n "$(git status --porcelain -- sbom.cdx.json)" ]; then
+            git diff --stat -- sbom.cdx.json
+            echo "::error file=sbom.cdx.json::sbom.cdx.json is out of date: run .github/scripts/sbom.sh and commit it"
+            exit 1
+          fi
