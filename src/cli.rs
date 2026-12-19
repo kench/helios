@@ -49,6 +49,8 @@ mod checkin;
 #[cfg(feature = "module-net")]
 mod net;
 mod power;
+#[cfg(feature = "module-stream")]
+mod stream;
 mod token;
 #[cfg(feature = "module-usb")]
 mod usb;
@@ -91,6 +93,10 @@ enum Command {
     /// restarts (LLD 4, section 15).
     #[cfg(feature = "module-stream")]
     StreamDaemon,
+    /// Show what the stream daemon reports: the inputs and profiles (LLD 4).
+    #[cfg(feature = "module-stream")]
+    #[command(subcommand)]
+    Stream(stream::Command),
     /// The on-device console's tools (LLD 13).
     #[cfg(feature = "module-web")]
     #[command(subcommand)]
@@ -368,6 +374,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>, console: &mut dyn Console) 
         Some(Command::WifiApply) => wifi::apply(console.out()),
         #[cfg(feature = "module-stream")]
         Some(Command::StreamDaemon) => return crate::modules::stream::daemon::main(&cli.config),
+        #[cfg(feature = "module-stream")]
+        Some(Command::Stream(command)) => stream::run(command, &cli.config, console.out()),
         #[cfg(feature = "module-web")]
         Some(Command::Web(command)) => web::run(command, console),
         #[cfg(feature = "module-checkin")]

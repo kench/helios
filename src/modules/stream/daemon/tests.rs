@@ -540,3 +540,84 @@ async fn a_new_daemon_resumes_the_saved_overrides() {
     running.cancel.cancel();
     let _ = running.task.await;
 }
+
+#[tokio::test]
+async fn a_report_leaves_helios_connected() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = tempfile::tempdir().expect("directory");
+    let config = CONFIG.replace("DIR", &dir.path().display().to_string());
+    let socket = dir.path().join("control.sock");
+    let mut running = daemon(&config);
+    let job = next_start(&mut running.started).await;
+    let mut helios = agent(socket.clone());
+    helios
+        .shadow_where("connected, with inputs", |r| {
+            r["daemon"]["state"] == "connected" && r["inputs"].is_array()
+        })
+        .await;
+
+    // Another connection (`helios stream inputs`) asks for a report, and tries a command
+    // without saying hello.
+    let other = tokio::net::UnixStream::connect(&socket)
+        .await
+        .expect("connected");
+    let (reader, mut writer) = other.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let stop = json!({"name": "stop", "args": {"stream_id": "pattern"}});
+    writer
+        .write_all(control::request(1, "report", json!({})).as_bytes())
+        .await
+        .expect("sent");
+    writer
+        .write_all(control::request(2, "command", stop).as_bytes())
+        .await
+        .expect("sent");
+    let mut answers = std::collections::BTreeMap::new();
+    while answers.len() < 2 {
+        let line = tokio::time::timeout(WAIT, lines.next_line())
+            .await
+            .expect("an answer")
+            .expect("read")
+            .expect("a line");
+        match control::parse(&line) {
+            Some(Message::Response { id, outcome }) => {
+                answers.insert(id, outcome);
+            }
+            other => panic!("only answers go to a connection without hello: {other:?}"),
+        }
+    }
+    let Some(Outcome::Ok(report)) = answers.get(&1) else {
+        panic!("no report: {answers:?}");
+    };
+    assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+    assert!(report["shadow"]["inputs"].is_array(), "{report}");
+    assert!(report["shadow"]["profiles"].is_object(), "{report}");
+    let Some(Outcome::Err { code, message }) = answers.get(&2) else {
+        panic!("a command without hello accepted: {answers:?}");
+    };
+    assert_eq!(code, codes::INVALID_MESSAGE);
+    assert!(message.contains("hello"), "{message}");
+    drop(writer);
+    drop(lines);
+
+    // Helios is still the client: its events and commands go through, and nothing stopped.
+    job.progress(1_000_000);
+    job.progress(2_000_000);
+    helios.event("stream.live").await;
+    let Outcome::Ok(status) = helios
+        .command("status", json!({"stream_id": "pattern"}))
+        .await
+    else {
+        panic!("status refused");
+    };
+    assert_eq!(status["state"], "live");
+    assert!(!job.stopped.load(Ordering::SeqCst), "the stream stopped");
+    helios.stop().await;
+    running.cancel.cancel();
+    tokio::time::timeout(WAIT, running.task)
+        .await
+        .expect("stopped")
+        .expect("task")
+        .expect("ok");
+}

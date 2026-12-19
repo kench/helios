@@ -125,6 +125,12 @@ uplinks by `srtla_send`.
 - Streams run in `helios stream-daemon` (`helios-stream.service`, user `helios-stream`), so they
   keep going while Helios restarts or upgrades.
 - Helios's `stream` module is a client over `/run/helios-stream/control.sock` (JSON-RPC lines).
+  The connection that says `hello` last is the client. Any other connection may only ask for a
+  `report`, which leaves Helios connected.
+- **Locally:** `helios stream inputs` and `helios stream profiles` print the shadow's `inputs` and
+  `profiles` (below) as the daemon last reported them, as root or the `helios` user. They don't
+  connect while an upgrade's restart is pending, since the old daemon would take the connection
+  for Helios's.
 - The daemon saves each stream's overrides (live or stopped, a bitrate, and what
   `stream.update` set) in `/var/lib/helios-stream/overrides.json`, and applies them at startup
   with `stream.update`'s checks; overrides `helios.toml` no longer allows are dropped and logged.

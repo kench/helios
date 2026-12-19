@@ -7,8 +7,11 @@
 //! saves the streams' overrides (what commands set: live or stopped, a bitrate, settings) in
 //! `<state_dir>/overrides.json` and gives them back to the engine at startup. The daemon runs its
 //! own usb monitor for cameras, which reports nowhere.
+//!
+//! Other connections may only ask for a `report` (`helios stream inputs`): it changes nothing, so
+//! Helios stays connected and keeps its events.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -45,15 +48,15 @@ pub(crate) struct Daemon {
     pub engine: MakeEngine,
 }
 
-/// A line from a client connection, tagged with the connection.
+/// A line from a connection, or its end, tagged with the connection.
 struct Incoming {
     connection: u64,
-    message: Message,
+    /// `None` once the connection has closed.
+    message: Option<Message>,
 }
 
-/// The connected client.
+/// An open connection's outgoing lines.
 struct Client {
-    connection: u64,
     lines: mpsc::UnboundedSender<String>,
 }
 
@@ -95,7 +98,11 @@ impl Daemon {
         let engine_task = tokio::spawn(async move { engine.run(ctx).await });
 
         let (incoming_tx, mut incoming) = mpsc::unbounded_channel::<Incoming>();
-        let mut client: Option<Client> = None;
+        // Every open connection. Only the one that said `hello` last is the client (Helios): it
+        // gets events and the shadow, and may send `command` and `uplinks`. Any connection may
+        // ask for a `report` (`helios stream inputs`), which changes nothing.
+        let mut connections: HashMap<u64, Client> = HashMap::new();
+        let mut client: Option<u64> = None;
         let mut next_connection = 0u64;
         let mut buffered: VecDeque<Value> = VecDeque::new();
         let mut dropped = 0u64;
@@ -115,18 +122,40 @@ impl Daemon {
                         }
                     }
                     next_connection += 1;
-                    if client.is_some() {
-                        tracing::info!("a new client replaces the connected one");
-                    }
-                    client = Some(serve_connection(stream, next_connection, incoming_tx.clone()));
+                    connections.insert(
+                        next_connection,
+                        serve_connection(stream, next_connection, incoming_tx.clone()),
+                    );
                 }
                 Some(Incoming { connection, message }) = incoming.recv() => {
-                    let Some(current) = client.as_ref().filter(|c| c.connection == connection) else {
+                    let Some(message) = message else {
+                        connections.remove(&connection);
+                        if client == Some(connection) {
+                            client = None;
+                        }
+                        continue;
+                    };
+                    let Some(lines) = connections.get(&connection).map(|c| c.lines.clone()) else {
                         continue;
                     };
                     if let Message::Request { id, method, params } = message {
+                        let is_client = client == Some(connection);
                         let reply = match method.as_str() {
+                            "report" => Some(control::response(&id, Outcome::Ok(json!({
+                                "version": env!("CARGO_PKG_VERSION"),
+                                "shadow": shadow,
+                            })))),
+                            "command" | "uplinks" if !is_client => Some(control::response(
+                                &id,
+                                Outcome::error(codes::INVALID_MESSAGE, format!("{method} needs hello first")),
+                            )),
                             "hello" => {
+                                if let Some(previous) = client.filter(|c| *c != connection) {
+                                    // Closing the previous client's connection, as before.
+                                    tracing::info!("a new client replaces the connected one");
+                                    connections.remove(&previous);
+                                }
+                                client = Some(connection);
                                 let events: Vec<Value> = buffered.drain(..).collect();
                                 let result = json!({
                                     "version": env!("CARGO_PKG_VERSION"),
@@ -145,7 +174,7 @@ impl Daemon {
                                 if commands.send(pending).await.is_err() {
                                     Some(control::response(&id, Outcome::error(codes::MODULE_UNAVAILABLE, "the stream engine stopped")))
                                 } else {
-                                    let lines = current.lines.clone();
+                                    let lines = lines.clone();
                                     tokio::spawn(async move {
                                         let outcome = answer.await.unwrap_or_else(|_| {
                                             Outcome::error(codes::INTERNAL, "no answer from the stream engine")
@@ -165,7 +194,7 @@ impl Daemon {
                             )),
                         };
                         if let Some(reply) = reply {
-                            let _ = current.lines.send(reply);
+                            let _ = lines.send(reply);
                         }
                     }
                 }
@@ -175,7 +204,7 @@ impl Daemon {
                             "kind": event.kind(), "payload": event.payload(),
                             "at": crate::mqtt::envelope::timestamp(event.time()),
                         });
-                        let sent = client.as_ref().is_some_and(|c| {
+                        let sent = client.and_then(|c| connections.get(&c)).is_some_and(|c| {
                             c.lines.send(control::notification("event", event.clone())).is_ok()
                         });
                         if !sent {
@@ -199,7 +228,7 @@ impl Daemon {
                         }
                         saved = now;
                     }
-                    if let Some(c) = &client {
+                    if let Some(c) = client.and_then(|c| connections.get(&c)) {
                         let _ = c.lines.send(control::notification("shadow", json!({"reported": shadow})));
                     }
                 }
@@ -256,7 +285,7 @@ fn bind(socket: &Path) -> Result<UnixListener, String> {
     Ok(listener)
 }
 
-/// Reads and writes one client connection's lines.
+/// Reads and writes one connection's lines, and says when it has closed.
 fn serve_connection(
     stream: UnixStream,
     connection: u64,
@@ -279,7 +308,7 @@ fn serve_connection(
                     if incoming
                         .send(Incoming {
                             connection,
-                            message,
+                            message: Some(message),
                         })
                         .is_err()
                     {
@@ -289,8 +318,12 @@ fn serve_connection(
                 None => tracing::debug!("ignoring a malformed control line"),
             }
         }
+        let _ = incoming.send(Incoming {
+            connection,
+            message: None,
+        });
     });
-    Client { connection, lines }
+    Client { lines }
 }
 
 /// The user IDs that may connect: root, the daemon's own user, and `client_user`.
