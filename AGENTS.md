@@ -21,10 +21,13 @@ Project Status and Handoff", then read the High-Level Design and the LLD for you
 src/identity/     PKCS#11 token, rustls signer, PINs, bootstrap client, identity manager
 src/credentials/  AWS credentials (AWS IoT credentials provider)
 src/mqtt/         connection manager, envelopes, shadows
-src/router/       commands; CommandTransport (custom topics, AWS IoT commands)
+src/router/       commands; CommandTransport (custom topics, AWS IoT commands); the built-in
+                  `helios` and `power` commands (power.rs: reboot and power-off)
 src/clock/        clock checks
 src/modules/      barcode, checkin, display, usb, stream, net, gps; the Module trait and the supervisor
 src/provision/    `helios provision`
+src/cli/          the CLI's subcommands, including the root helpers that systemd path units
+                  start (`power-apply`, Wi-Fi, check-in log)
 src/service.rs    wires it all together
 contract/         submodule: helios-contract (API model, test vectors)
 dist/             example config, systemd units, Debian scripts, nginx/nftables/iproute2 files
@@ -54,6 +57,10 @@ Stream module changes also need `tests/stream-e2e/` (`setup.sh`, then `external.
 - **Secrets:** never log or print PINs or passphrases, and never pass them as process arguments.
 - **Modules:** each is a Cargo feature, off by default. The release package's `FEATURES` are in
   `release.yml`. A module implements `Module` (`src/modules/mod.rs`).
+- **Privileges:** Helios runs unprivileged. Anything that needs root goes through a narrow
+  helper: Helios leaves a request file in its runtime directory, and a systemd path unit starts
+  the root service (`dist/systemd/helios-power.*` and `helios-wifi.*`). The scanner gets the
+  same units from helios-provisioning's `scanner/autorun.sh`.
 - **Streams:** they run in the stream daemon. Helios's `stream` module is only a client
   (`client.rs`, protocol in `control.rs`), so anything that must survive a Helios restart goes
   in the daemon.
