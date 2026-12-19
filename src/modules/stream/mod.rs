@@ -18,7 +18,7 @@
 
 mod addrs;
 mod client;
-mod control;
+pub(crate) mod control;
 pub mod daemon;
 mod destination;
 #[cfg(test)]

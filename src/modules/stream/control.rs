@@ -3,8 +3,11 @@
 //!
 //! Helios → daemon requests: `hello`, `command` (`{name, args}`),
 //! `uplinks` (`{interfaces: {name: {kind, metric, public_ipv4}}}`, the net module's view for
-//! standby, LLD 3 section 3.5.1).
+//! standby, LLD 3 section 3.5.1). `hello` makes the connection the daemon's client, replacing
+//! any other; `command` and `uplinks` need it.
 //! Daemon → Helios notifications: `event` (`{kind, payload, at}`) and `shadow` (`{reported}`).
+//! Any connection may send `report`, answered `{version, shadow}` with the latest `stream` shadow
+//! (`helios stream inputs`); it doesn't make the connection the client.
 
 use serde_json::{Value, json};
 

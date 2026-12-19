@@ -396,6 +396,43 @@ streamid = "publish/live/e2e"
         })
         .await;
 
+    // `helios stream inputs` and `profiles` read the daemon's report on the side: Helios stays
+    // the daemon's client, and the stream stays live.
+    let replaced = || {
+        std::fs::read_to_string(format!("{run}/daemon.log"))
+            .expect("daemon log")
+            .matches("a new client replaces the connected one")
+            .count()
+    };
+    let replaced_before = replaced();
+    let cli = |what: &str| -> Value {
+        let out = Command::new(&bin)
+            .args(["--config", &config_path, "stream", what])
+            .output()
+            .expect("helios stream");
+        assert!(
+            out.status.success(),
+            "helios stream {what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("JSON")
+    };
+    let inputs = cli("inputs");
+    assert!(
+        inputs
+            .as_array()
+            .is_some_and(|inputs| inputs.iter().any(|input| input["type"] == "test")),
+        "{inputs}"
+    );
+    let profiles = cli("profiles");
+    assert!(profiles.get("hevc").is_some(), "{profiles}");
+    say("helios stream inputs and profiles read the daemon's report");
+    let Outcome::Ok(status) = helios.command("status", json!({"stream_id": "e2e"})).await else {
+        panic!("Helios lost the daemon after helios stream");
+    };
+    assert_eq!(status["state"], "live");
+    assert_eq!(replaced(), replaced_before, "helios stream replaced Helios");
+
     // An uplink loses its address: the daemon rewrites the IP file and reloads srtla_send.
     ip("addr del 10.10.2.2/24 dev up1");
     let one = helios
