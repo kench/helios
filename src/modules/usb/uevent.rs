@@ -12,7 +12,6 @@ pub(crate) struct Uevent {
     pub subsystem: String,
     pub device_type: String,
     pub old_path: Option<String>,
-    pub sequence: Option<u64>,
 }
 
 pub(crate) fn parse(bytes: &[u8], sender: u32) -> Option<Uevent> {
@@ -30,7 +29,6 @@ pub(crate) fn parse(bytes: &[u8], sender: u32) -> Option<Uevent> {
         subsystem: String::new(),
         device_type: String::new(),
         old_path: None,
-        sequence: None,
     };
     for field in fields {
         let (key, value) = field.split_once('=')?;
@@ -40,7 +38,6 @@ pub(crate) fn parse(bytes: &[u8], sender: u32) -> Option<Uevent> {
             "SUBSYSTEM" => event.subsystem = value.into(),
             "DEVTYPE" => event.device_type = value.into(),
             "DEVPATH_OLD" => event.old_path = Some(value.into()),
-            "SEQNUM" => event.sequence = Some(value.parse().ok()?),
             _ => {}
         }
     }

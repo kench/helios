@@ -161,7 +161,6 @@ impl UsbModule {
         let mut reporter = Reporter::default();
         state.reconcile(inventory.scan(), emit, |_| true, &ctx);
         reporter.report(&state, error.as_deref(), &ctx);
-        let mut sequence = None;
         let mut retry_delay = Duration::from_secs(1);
         let mut retry_at = Instant::now() + retry_delay;
         let mut rescan_at = Instant::now() + Duration::from_secs(30);
@@ -181,27 +180,22 @@ impl UsbModule {
                 },
                 result = receive(socket.as_mut().ok()) => {
                     match result {
+                        // No check of SEQNUM for gaps: the kernel numbers every uevent but
+                        // delivers a network device's only in its own network namespace (a
+                        // `PrivateNetwork=` service's loopback, for one), so gaps are normal. A
+                        // lost event shows up as ENOBUFS instead.
                         Ok(message) => if let Some(event) = uevent::parse(&message.bytes, message.sender) {
-                            let gap = sequence.zip(event.sequence).is_some_and(|(previous, current): (u64, u64)| previous.checked_add(1) != Some(current));
-                            sequence = event.sequence.or(sequence);
-                            if gap {
-                                tracing::warn!("USB uevent sequence gap");
-                                state.resync(inventory.scan(), &ctx);
-                            } else {
-                                state.event(event, &ctx);
-                            }
+                            state.event(event, &ctx);
                         } else {
                             tracing::debug!("discarded malformed or non-kernel USB uevent");
                         },
                         Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => {
                             tracing::warn!("USB uevent receive buffer overflowed");
                             state.resync(inventory.scan(), &ctx);
-                            sequence = None;
                         }
                         Err(e) => {
                             error = Some(e.to_string());
                             socket = Err(e);
-                            sequence = None;
                             retry_at = Instant::now() + retry_delay;
                         }
                     }
