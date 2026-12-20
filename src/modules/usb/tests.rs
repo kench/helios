@@ -30,13 +30,11 @@ fn parses_kernel_actions_and_rejects_bad_packets() {
         let event = uevent::parse(&input, 0).expect("kernel event");
         assert_eq!(event.action, action);
         assert_eq!(event.old_path.as_deref(), Some("/devices/old"));
-        assert_eq!(event.sequence, Some(42));
         assert!(uevent::parse(&input, 17).is_none());
     }
     for input in [
         &b"broken"[..],
         &b"add@/devices/x\0ACTION=remove\0DEVPATH=/devices/x\0"[..],
-        &b"add@/devices/x\0ACTION=add\0DEVPATH=/devices/x\0SEQNUM=oops"[..],
         &b"add@/devices/x\0DEVPATH=/devices/x\0"[..],
         &[0xff],
         &[0; 2049],
@@ -607,23 +605,34 @@ async fn answers_status_and_refuses_unknown_commands() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_sequence_gap_rescans_and_reports_what_changed() {
+async fn a_sequence_gap_is_not_a_lost_event() {
     let fixture = Fixture::new();
     fixture.device(ROOT, "00", ("0403", "6015"));
     let mut running = running(fixture, &[true]);
-    running.send("change", ROOT, 10);
     running
         .report_where(|reported| reported["devices"].as_array().is_some_and(|d| d.len() == 1))
         .await;
+    // Events the module ignores (a network queue's), so nothing settles and rescans.
+    let queue = |sequence: u64| {
+        let path = "/devices/virtual/net/lo/queues/rx-0";
+        let bytes = format!(
+            "add@{path}\0ACTION=add\0DEVPATH={path}\0SUBSYSTEM=queues\0SEQNUM={sequence}\0"
+        );
+        Ok(Datagram {
+            bytes: bytes.into_bytes(),
+            sender: 0,
+        })
+    };
+    running.datagrams.send(queue(10)).expect("module running");
 
-    // The device's remove event is lost: the next event's number shows the gap.
+    // Another network namespace's events took numbers 11 to 22 (a service with
+    // `PrivateNetwork=` starting). Nothing was lost, so the module doesn't rescan: 1-2 leaving
+    // sysfs without its own event goes unnoticed.
     fs::remove_file(running.fixture.root.path().join("bus/usb/devices/1-2")).expect("unplug");
-    running.send("change", SECOND, 12);
+    running.datagrams.send(queue(23)).expect("module running");
 
-    assert!(matches!(
-        running.next_for("1-2").await,
-        UsbEvent::Detached(_)
-    ));
+    let next = tokio::time::timeout(Duration::from_secs(5), running.stream.recv()).await;
+    assert!(next.is_err(), "rescanned: {next:?}");
     running.stop().await;
 }
 
