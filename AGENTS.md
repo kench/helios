@@ -64,6 +64,10 @@ Stream module changes also need `tests/stream-e2e/` (`setup.sh`, then `external.
 - **Streams:** they run in the stream daemon. Helios's `stream` module is only a client
   (`client.rs`, protocol in `control.rs`), so anything that must survive a Helios restart goes
   in the daemon.
+- **SBOM:** `sbom.cdx.json` (CycloneDX) lists Helios and every crate it depends on, for all
+  features and targets. A PR that changes `Cargo.lock` or `Cargo.toml` (a version bump too)
+  regenerates it with `.github/scripts/sbom.sh` (needs `cargo-cyclonedx` at the version in
+  `sbom.yml`, and `jq`); the SBOM workflow fails otherwise.
 - **Never commit:** licensed fonts (Roobert TW Bold, loaded from the device at run time) or
   anything from INIT's vendor software.
 - **Ask the owner first:** before pushing tags or changing repository settings. An OK for a

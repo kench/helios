@@ -110,7 +110,8 @@ codes: 0 for success, 1 for an error, 78 for a configuration error.
 
 ## Releases
 
-1. Set `version` in `Cargo.toml` in a PR and merge it.
+1. Set `version` in `Cargo.toml` in a PR, regenerate the SBOM (`sbom.cdx.json`, with
+   `.github/scripts/sbom.sh`) and merge it.
 2. Tag the merge commit `v<version>` and push the tag. Only admins can create `v*` tags.
 
 [`release.yml`](.github/workflows/release.yml) then:
