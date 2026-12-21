@@ -1,6 +1,6 @@
 //! The modules' reports, read into the Control API's read responses (helios-contract's
 //! `HeliosControl` model), as the cloud reads them from the shadows (helios-cloud's
-//! `StreamShadow`, `UplinksShadow`, `GpsShadow` and `WifiControl`). The contract's report
+//! `StreamShadow`, `UplinksShadow`, `GpsShadow`, `WifiControl` and `CameraControl`). The contract's report
 //! vectors (`test-vectors/control-reports-v1.json`) pin both to the same answers.
 //!
 //! The input is what each module reports: the `reported` section of its named shadow. Anything
@@ -22,6 +22,8 @@ pub(crate) struct Reports<'a> {
     pub net: Option<&'a Value>,
     /// The gps module's report (`gps` shadow).
     pub gps: Option<&'a Value>,
+    /// The ptz module's report (`ptz` shadow).
+    pub ptz: Option<&'a Value>,
 }
 
 /// A read the reports answer, by its Control API operation.
@@ -44,6 +46,8 @@ pub(crate) enum Read {
     GetLocation,
     /// `GET /v1/control/devices/{id}/wifi/networks`
     ListWifi,
+    /// `GET /v1/control/devices/{id}/cameras`
+    ListCameras,
 }
 
 /// A read that can't be answered: the HTTP status and the modeled error's name.
@@ -74,6 +78,7 @@ pub(crate) fn answer(reports: Reports<'_>, read: &Read) -> Result<Value, Refusal
         }
         Read::GetLocation => location(reports.gps),
         Read::ListWifi => wifi(reports.net),
+        Read::ListCameras => cameras(reports.ptz),
     }
 }
 
@@ -733,6 +738,55 @@ pub(crate) fn wifi_network(network: &Value) -> Option<Value> {
         "security": security,
         "hidden": boolean(network, &["hidden"]).unwrap_or(false),
     }))
+}
+
+// --- Cameras ---------------------------------------------------------------------------------
+
+fn cameras(ptz: Option<&Value>) -> Result<Value, Refusal> {
+    let Some(report) = ptz.filter(|r| has(r, "cameras")) else {
+        return Err(unavailable(
+            "The device doesn't report cameras (no ptz module, or its Helios predates camera control).",
+        ));
+    };
+    // In camera ID order.
+    let ids: BTreeMap<&String, &Value> = map(report, &["cameras"]).iter().collect();
+    let cameras: Vec<Value> = ids
+        .into_iter()
+        .filter_map(|(id, camera)| camera_summary(id, camera))
+        .collect();
+    Ok(json!({ "cameras": cameras }))
+}
+
+/// One camera as the API shows it, if its ID, address and port fit the contract. A name that
+/// doesn't fit is left out.
+fn camera_summary(id: &str, camera: &Value) -> Option<Value> {
+    let id_fits = (1..=32).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !id_fits || !camera.is_object() {
+        return None;
+    }
+    let address = string(camera, &["address"]).filter(|a| {
+        (2..=39).contains(&a.len())
+            && a.chars()
+                .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
+    })?;
+    let port = integer(camera, &["port"]).filter(|p| (1..=65535).contains(p))?;
+    let control = |c: char| c < ' ' || c == '\u{7f}';
+    let name = string(camera, &["name"]).filter(|n| {
+        (1..=64).contains(&n.chars().count())
+            && !n.chars().any(control)
+            && !n.starts_with(char::is_whitespace)
+            && !n.ends_with(char::is_whitespace)
+    });
+    let mut out = Map::new();
+    out.insert("cameraId".into(), json!(id));
+    put_str(&mut out, "name", name);
+    out.insert("address".into(), json!(address));
+    out.insert("port".into(), json!(port));
+    Some(Value::Object(out))
 }
 
 // --- Reading reports, as helios-cloud's ShadowJson does --------------------------------------

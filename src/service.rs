@@ -358,6 +358,10 @@ impl Service {
         if let Some(settings) = &config.gps {
             enabled.push(Arc::new(crate::modules::gps::GpsModule::new(settings)));
         }
+        #[cfg(feature = "module-ptz")]
+        if let Some(settings) = &config.ptz {
+            enabled.push(Arc::new(crate::modules::ptz::PtzModule::new(settings)));
+        }
         // The net module's uplink view, for the stream daemon's standby (LLD 3, section 3.5.1).
         #[cfg(all(feature = "module-net", feature = "module-stream"))]
         let (uplink_view, uplink_view_rx) = tokio::sync::watch::channel(serde_json::Value::Null);

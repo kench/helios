@@ -21,7 +21,8 @@ ExecStart=/usr/bin/helios
 # /run/helios/power: the power module's request, which helios-power.path watches.
 RuntimeDirectory=helios/token helios/power
 RuntimeDirectoryMode=0700
-# /var/lib/helios: the Wi-Fi networks Helios keeps (wifi/networks.json), read by helios-wifi.service.
+# /var/lib/helios: the Wi-Fi networks Helios keeps (wifi/networks.json), read by helios-wifi.service,
+# and the ptz module's cameras (ptz/cameras.json).
 StateDirectory=helios
 StateDirectoryMode=0700
 Restart=on-failure

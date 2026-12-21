@@ -104,6 +104,8 @@ module-stream = ["module-usb", "tokio/process", "tokio/io-util"]
 module-net = []
 # The gps module (LLD 10): the position, from gpsd. Boards only.
 module-gps = ["tokio/io-util"]
+# The ptz module: PTZ cameras on the LAN over VISCA over IP (presets and home). Boards only.
+module-ptz = []
 # The barcode module (LLD 8): scans from the scanner's barcode engine, read-only. Scanner only.
 module-barcode = ["rustix/event"]
 # The check-in module (LLD 14): SOBA ticket check-in from scans, on the scanner.
