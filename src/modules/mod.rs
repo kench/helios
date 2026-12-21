@@ -8,10 +8,11 @@
 //! - `stream`: video streams to SRT listeners through ffmpeg (LLD 4).
 //! - `net`: network interfaces, their link state, addresses and default routes (LLD 3).
 //! - `gps`: the position, from gpsd (LLD 10).
+//! - `ptz`: PTZ cameras on the LAN, over VISCA over IP: presets and home.
 //! - `web`: the console, served by the board for phones on the same network (LLD 13).
 //!
 //! Each module is behind a Cargo feature (`module-barcode`, `module-checkin`, `module-display`, `module-usb`, `module-stream`,
-//! `module-net`, `module-gps`, `module-web`), off by default, so a device's build
+//! `module-net`, `module-gps`, `module-ptz`, `module-web`), off by default, so a device's build
 //! carries only the modules it uses. In a build without it, the module's config section is
 //! reported as unused, like any other unknown section.
 //!
@@ -42,6 +43,8 @@ pub mod display;
 pub mod gps;
 #[cfg(feature = "module-net")]
 pub mod net;
+#[cfg(feature = "module-ptz")]
+pub mod ptz;
 #[cfg(feature = "module-stream")]
 pub mod stream;
 pub mod supervisor;

@@ -97,6 +97,12 @@ enabled = false
 # device = "/dev/serial/by-id/usb-Microchip_Technology_Inc._MCP2221_USB-I2C_UART_Combo-if00"
 # control_socket = "/run/gpsd.sock"   # gpsd's (the helios package's gpsd.socket drop-in opens it to helios)
 
+[modules.ptz]
+# PTZ cameras on the LAN over VISCA over IP: presets and home. Needs a Helios built with
+# --features module-ptz (the boards' package). Cameras are added through the Control API
+# (PutCamera) and kept in /var/lib/helios/ptz/cameras.json; only local addresses are allowed.
+enabled = false
+
 [modules.web]
 # The Helios console, served by the board for phones and laptops on the same network, with no
 # internet (LLD 13): needs a build with --features module-web (the boards' package) and the

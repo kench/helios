@@ -14,6 +14,7 @@ shadow's `modules`.
 | [stream](#stream) | `module-stream` (needs `module-usb`) | LLD 4 | boards |
 | [net](#net) | `module-net` | LLD 3 | boards |
 | [gps](#gps) | `module-gps` | LLD 10 | boards |
+| [ptz](#ptz) | `module-ptz` | helios-contract `Camera` | boards |
 | [web](#web) | `module-web` | LLD 13 | boards |
 
 ## barcode
@@ -275,6 +276,26 @@ The position, from gpsd.
 - **`device`:** names a receiver for gpsd to open through its control socket, at start and
   whenever gpsd loses it. Use it for USB serial bridges that gpsd's hotplug rules don't know.
 - **Needs:** gpsd running. The package's `gpsd.socket` drop-in opens its control socket to Helios.
+
+## ptz
+
+PTZ cameras on the board's LAN that take VISCA over IP (BirdDog's X and P series, Sony and
+others; UDP port 52381 by default): the Control API's cameras (`ListCameras`, `PutCamera`,
+`DeleteCamera`, `RecallCameraPreset`, `SaveCameraPreset`, `HomeCamera`).
+
+- **Cameras:** at most 16, kept in `/var/lib/helios/ptz/cameras.json` (0600) and reported in the
+  `ptz` shadow as `cameras`, by ID: `{name?, address, port}`. `ptz.camera.set` adds or replaces
+  one without contacting it; `ptz.camera.remove` removes one.
+- **Local only:** a camera's address must be private or link-local IPv4, or unique local IPv6
+  (`fc00::/7`), or it's refused (`not_local`), so the board never sends camera commands beyond
+  its LAN. IPv6 link-local needs a zone, which the contract doesn't take.
+- **Moves:** `ptz.preset.recall` and `ptz.home` answer once the camera has acknowledged the
+  command (the move itself takes seconds more); `ptz.preset.save` answers once the camera has
+  saved it. Each command goes from a socket of its own, connected to the camera, and is sent once
+  more after 500 ms with no reply. No reply in 2 s (6 s for a save) is `no_answer`; a VISCA error
+  is `camera_error`. A refusal changes nothing.
+- **Not yet:** continuous pan, tilt and zoom. The on-device console lists the cameras
+  (`GET .../cameras`) but doesn't add, remove or move them yet.
 
 ## web
 

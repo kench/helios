@@ -149,6 +149,7 @@ pub(crate) async fn handle(
             read(device, Read::GetUplinks { public_addresses }).await
         }
         ("GET", ["wifi", "networks"]) => read(device, Read::ListWifi).await,
+        ("GET", ["cameras"]) => read(device, Read::ListCameras).await,
         ("POST", ["streams", stream, "start"]) => {
             stream_change(device, stream, "start", Map::new()).await
         }
@@ -185,15 +186,17 @@ fn unknown() -> Answer {
 }
 
 async fn read(device: &Device, read: Read) -> Answer {
-    let (stream, net, gps) = (
+    let (stream, net, gps, ptz) = (
         device.report("stream").await,
         device.report("net").await,
         device.report("gps").await,
+        device.report("ptz").await,
     );
     let reports = Reports {
         stream: stream.as_ref(),
         net: net.as_ref(),
         gps: gps.as_ref(),
+        ptz: ptz.as_ref(),
     };
     match reports::answer(reports, &read) {
         Ok(body) => Answer::ok(200, body),

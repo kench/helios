@@ -35,6 +35,7 @@ fn read_of(request: &Value) -> Read {
         },
         "/location" => Read::GetLocation,
         "/wifi/networks" => Read::ListWifi,
+        "/cameras" => Read::ListCameras,
         other => panic!("no read for {other}"),
     }
 }
@@ -65,6 +66,7 @@ fn answers_every_report_vector_as_the_cloud_does() {
             stream: reported.get("stream"),
             net: reported.get("net"),
             gps: reported.get("gps"),
+            ptz: reported.get("ptz"),
         };
         let expected = &case["response"];
         let status = expected["status"].as_u64().unwrap();

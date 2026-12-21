@@ -119,6 +119,9 @@ pub struct Config {
     /// The `[modules.gps]` settings, when it's enabled (LLD 10).
     #[cfg(feature = "module-gps")]
     pub gps: Option<crate::modules::gps::GpsSettings>,
+    /// The `[modules.ptz]` settings, when it's enabled.
+    #[cfg(feature = "module-ptz")]
+    pub ptz: Option<crate::modules::ptz::PtzSettings>,
     /// The `[modules.web]` settings, when it's enabled (LLD 13).
     #[cfg(feature = "module-web")]
     pub web: Option<crate::modules::web::WebSettings>,
@@ -175,6 +178,8 @@ struct ModulesSection {
     net: Option<crate::modules::net::NetSettings>,
     #[cfg(feature = "module-gps")]
     gps: Option<crate::modules::gps::GpsSettings>,
+    #[cfg(feature = "module-ptz")]
+    ptz: Option<crate::modules::ptz::PtzSettings>,
     #[cfg(feature = "module-web")]
     web: Option<crate::modules::web::WebSettings>,
     #[cfg(feature = "module-display")]
@@ -407,6 +412,13 @@ impl File {
                 .modules
                 .gps
                 .map(crate::modules::gps::GpsSettings::check)
+                .transpose()?
+                .flatten(),
+            #[cfg(feature = "module-ptz")]
+            ptz: self
+                .modules
+                .ptz
+                .map(crate::modules::ptz::PtzSettings::check)
                 .transpose()?
                 .flatten(),
             #[cfg(feature = "module-web")]
