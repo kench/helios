@@ -50,18 +50,22 @@ for item in "$@"; do
     done
 done
 
-for pkg in $(sort -u "$packages"); do
+sort -u "$packages" | while read -r pkg; do
     cp "/usr/share/doc/$pkg/copyright" "$out/copyright/$pkg"
 done
+# shellcheck disable=SC2016 # dpkg-query's format, not the shell's
 sort -u "$packages" | xargs dpkg-query -W -f '${Package} ${Version}\n' >"$out/VERSIONS"
 rm -f "$packages"
 
-# Libraries find each other in lib; programs and modules find them in ../lib.
+# Libraries find each other in lib; programs and modules find them in ../lib. $ORIGIN is the
+# dynamic loader's, not the shell's.
+# shellcheck disable=SC2016
 for f in "$out"/lib/*; do
     patchelf --set-rpath '$ORIGIN' "$f"
 done
 for f in "$out"/*/*; do
     case "$f" in "$out"/lib/* | "$out"/copyright/*) continue ;; esac
+    # shellcheck disable=SC2016
     patchelf --set-rpath '$ORIGIN/../lib' "$f"
 done
 
