@@ -1157,6 +1157,127 @@ mod suite {
 
     #[test]
     #[ignore = "run by softhsm_suite"]
+    fn provisions_a_device_that_makes_its_own_key() {
+        use std::os::unix::fs::PermissionsExt;
+        use x509_parser::prelude::FromDer as _;
+
+        if !in_suite() {
+            return;
+        }
+        let thing = "t-01KD0NASEXAMPLE0000000000";
+        let directory = tempfile::tempdir().unwrap();
+        let pin_path = pin_file(directory.path());
+        let so_pin = directory.path().join("so-pin");
+        std::fs::write(&so_pin, format!("{SO_PIN}\n")).unwrap();
+        std::fs::set_permissions(&so_pin, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let csr = directory.path().join("csr.pem");
+        let mut console = TestConsole::default();
+
+        // The token, then the device key and its request, as prepare-nas.sh runs them.
+        let code = provision(
+            "on-device",
+            &pin_path,
+            &["init-token", "--so-pin-file", so_pin.to_str().unwrap()],
+            &mut console,
+        );
+        assert_eq!(code, 0, "{}", console.stderr());
+        let code = provision(
+            "on-device",
+            &pin_path,
+            &["init-token", "--so-pin-file", so_pin.to_str().unwrap()],
+            &mut console,
+        );
+        assert_ne!(code, 0, "a second token with the label is refused");
+        assert!(
+            console.stderr().contains("already exists"),
+            "{}",
+            console.stderr()
+        );
+        let code = provision(
+            "on-device",
+            &pin_path,
+            &[
+                "device-key",
+                "--thing-name",
+                thing,
+                "--csr-out",
+                csr.to_str().unwrap(),
+            ],
+            &mut console,
+        );
+        assert_eq!(code, 0, "{}", console.stderr());
+
+        let pem = std::fs::read(&csr).unwrap();
+        let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).unwrap();
+        assert_eq!(pem.label, "CERTIFICATE REQUEST");
+        let (_, request) =
+            x509_parser::certification_request::X509CertificationRequest::from_der(&pem.contents)
+                .unwrap();
+        let info = &request.certification_request_info;
+        assert_eq!(info.subject.to_string(), format!("CN={thing}"));
+        let spki = info.subject_pki.raw.to_vec();
+
+        // AWS IoT's certificate for the request's key, stored on the token.
+        let cert = issue_certificate(&spki, thing);
+        let cert_file = directory.path().join("certificate.der");
+        std::fs::write(&cert_file, &cert).unwrap();
+        create_token("on-device-other");
+        let other = issue_certificate(&generate_key("on-device-other", "k", 1, true), thing);
+        let other_file = directory.path().join("other.der");
+        std::fs::write(&other_file, &other).unwrap();
+        let code = provision(
+            "on-device",
+            &pin_path,
+            &[
+                "import-certificate",
+                "--certificate",
+                other_file.to_str().unwrap(),
+            ],
+            &mut console,
+        );
+        assert_ne!(code, 0, "a certificate for another key is refused");
+        assert!(
+            console.stderr().contains("its public key differs"),
+            "{}",
+            console.stderr()
+        );
+        let code = provision(
+            "on-device",
+            &pin_path,
+            &[
+                "import-certificate",
+                "--certificate",
+                cert_file.to_str().unwrap(),
+            ],
+            &mut console,
+        );
+        assert_eq!(code, 0, "{}", console.stderr());
+
+        // Helios finds the key and certificate, and proves possession.
+        let mut token = backend("on-device");
+        token.open().unwrap();
+        token.login(&pin(USER_PIN)).unwrap();
+        let key = token.find_key("device-key").unwrap();
+        assert_eq!(key.id, vec![1]);
+        assert_eq!(token.read_certificate(&key).unwrap(), Some(cert.clone()));
+        let digest = helios::identity::cert::random_digest().unwrap();
+        let raw = token.sign_digest(&key, &digest).unwrap();
+        assert_eq!(
+            DeviceCertificate::from_der(&cert)
+                .unwrap()
+                .verify_possession(&digest, &raw),
+            Ok(())
+        );
+        token.close();
+        let output = console.stdout();
+        assert!(
+            !output.contains(USER_PIN) && !output.contains(SO_PIN),
+            "{output}"
+        );
+    }
+
+    #[test]
+    #[ignore = "run by softhsm_suite"]
     fn the_binary_runs_provision_commands() {
         if !in_suite() {
             return;

@@ -3,7 +3,13 @@
 //! Opens a read-write session on the token and works on its objects directly through
 //! `cryptoki`: listing them, creating the PIN-less challenge key from the LLD's template, and
 //! exporting its public key for registering with the bootstrap service.
+//!
+//! A device that makes its own key (a Synology NAS, which provisioning reaches over SSH) also
+//! uses it to create the token, generate the device key with a certification request for AWS
+//! IoT, and store the certificate AWS IoT returns: what provisioning does on a separate computer
+//! with `softhsm2-util`, `pkcs11-tool` and OpenSSL for the other devices.
 
+pub mod csr;
 pub mod verify;
 
 use std::fmt;
@@ -30,6 +36,10 @@ pub const DEFAULT_TOKEN_LABEL: &str = "helios";
 pub const DEFAULT_CHALLENGE_LABEL: &str = "challenge-key";
 /// The default challenge key `CKA_ID`.
 pub const DEFAULT_CHALLENGE_ID: u8 = 0x02;
+/// The default device key label (LLD 1, section 4.9).
+pub const DEFAULT_KEY_LABEL: &str = "device-key";
+/// The default device key `CKA_ID`.
+pub const DEFAULT_KEY_ID: u8 = 0x01;
 
 /// DER OID for prime256v1 (P-256), the `CKA_EC_PARAMS` value.
 const P256_PARAMS: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
@@ -43,6 +53,15 @@ pub enum ProvisionError {
     /// Objects already use the label or ID.
     #[error("the token already has {}: {}", if .0.len() == 1 { "an object with that label or ID" } else { "objects with that label or ID" }, list(.0))]
     Conflict(Vec<ObjectInfo>),
+    /// A token with the label already exists.
+    #[error("a token labelled {0:?} already exists")]
+    TokenExists(String),
+    /// No slot has a token that isn't initialized yet.
+    #[error("no free slot: every token is already initialized")]
+    NoFreeSlot,
+    /// The certificate isn't for the device key.
+    #[error("the certificate isn't for the device key {0:?}: its public key differs")]
+    WrongCertificate(String),
     /// The module returned something unexpected.
     #[error("unexpected token response: {0}")]
     Unexpected(String),
@@ -225,6 +244,51 @@ impl ProvisionToken {
         })
     }
 
+    /// Initializes a new token labelled `label` in a free slot, with the SO PIN `so_pin`, and
+    /// sets its user PIN to `pin` (as `softhsm2-util --init-token --free` does). Refuses if a
+    /// token already has the label.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::TokenExists`], [`ProvisionError::NoFreeSlot`], and token errors.
+    pub fn init(
+        module: &Path,
+        label: &str,
+        so_pin: &SecretString,
+        pin: &SecretString,
+    ) -> Result<(), ProvisionError> {
+        let pkcs11 = crate::identity::cryptoki::Library::open(module).map_err(map_error)?;
+        let mut free = None;
+        for slot in pkcs11.get_slots_with_token().map_err(map_error)? {
+            let info = pkcs11.get_token_info(slot).map_err(map_error)?;
+            if !info.token_initialized() {
+                free.get_or_insert(slot);
+            } else if info.label().trim_end() == label {
+                return Err(ProvisionError::TokenExists(label.to_owned()));
+            }
+        }
+        let slot = free.ok_or(ProvisionError::NoFreeSlot)?;
+        pkcs11.init_token(slot, so_pin, label).map_err(map_error)?;
+        // SoftHSM moves an initialized token to a new slot ID: find it again by its label.
+        let mut slot = None;
+        for candidate in pkcs11.get_slots_with_token().map_err(map_error)? {
+            let info = pkcs11.get_token_info(candidate).map_err(map_error)?;
+            if info.token_initialized() && info.label().trim_end() == label {
+                slot = Some(candidate);
+            }
+        }
+        let slot = slot.ok_or_else(|| {
+            ProvisionError::Unexpected(format!("the new token {label:?} isn't listed"))
+        })?;
+        let session = pkcs11.open_rw_session(slot).map_err(map_error)?;
+        session
+            .login(UserType::So, Some(so_pin))
+            .map_err(map_error)?;
+        session.init_pin(pin).map_err(map_error)?;
+        session.logout().map_err(map_error)?;
+        Ok(())
+    }
+
     /// What was opened.
     #[must_use]
     pub fn summary(&self) -> &TokenSummary {
@@ -372,6 +436,168 @@ impl ProvisionToken {
             )
             .map_err(map_error)?;
         self.public_key(public)
+    }
+
+    /// Generates the device key pair after login: a P-256 key on the token whose private half
+    /// is private, sensitive, not extractable and only for signing, and returns its public key.
+    /// Refuses if any object already uses `label` or `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::Conflict`] if the label or ID is taken, and token errors.
+    pub fn generate_device_key(
+        &self,
+        label: &str,
+        id: &[u8],
+    ) -> Result<ChallengePublicKey, ProvisionError> {
+        let conflicts = self.conflicts(label, id)?;
+        if !conflicts.is_empty() {
+            return Err(ProvisionError::Conflict(conflicts));
+        }
+        let label = Attribute::Label(label.as_bytes().to_vec());
+        let id = Attribute::Id(id.to_vec());
+        let public_template = [
+            Attribute::Token(true),
+            Attribute::Private(false),
+            Attribute::EcParams(P256_PARAMS.to_vec()),
+            Attribute::Verify(true),
+            Attribute::Encrypt(false),
+            Attribute::Wrap(false),
+            Attribute::Derive(false),
+            label.clone(),
+            id.clone(),
+        ];
+        let private_template = [
+            Attribute::Token(true),
+            Attribute::Private(true),
+            Attribute::Sensitive(true),
+            Attribute::Extractable(false),
+            Attribute::Sign(true),
+            Attribute::Decrypt(false),
+            Attribute::Derive(false),
+            Attribute::Unwrap(false),
+            label,
+            id,
+        ];
+        let (public, _) = self
+            .session
+            .generate_key_pair(
+                &Mechanism::EccKeyPairGen,
+                &public_template,
+                &private_template,
+            )
+            .map_err(map_error)?;
+        self.public_key(public)
+    }
+
+    /// A certification request for the device key `label` (`id`), subject `CN=<thing_name>`,
+    /// signed on the token. Needs login.
+    ///
+    /// # Errors
+    ///
+    /// Token errors, and [`ProvisionError::Unexpected`] if the key pair isn't there.
+    pub fn certification_request(
+        &self,
+        label: &str,
+        id: &[u8],
+        thing_name: &str,
+    ) -> Result<Vec<u8>, ProvisionError> {
+        let public = self.key_pair_public(label, id)?;
+        let private = self.single(
+            &[
+                Attribute::Class(ObjectClass::PRIVATE_KEY),
+                Attribute::Label(label.as_bytes().to_vec()),
+                Attribute::Id(id.to_vec()),
+            ],
+            "private key",
+        )?;
+        csr::certification_request(thing_name, &public.spki_der, |digest| {
+            self.session
+                .sign(&Mechanism::Ecdsa, private, digest)
+                .map_err(|error| ProvisionError::from(map_error(error)))
+        })
+        .map_err(|error| match error {
+            csr::CsrError::Sign(error) => error,
+            csr::CsrError::BadSignature => {
+                ProvisionError::Unexpected("the token's signature isn't a P-256 one".to_owned())
+            }
+        })
+    }
+
+    /// Stores `der`, the device key's certificate, on the token as a public X.509 certificate
+    /// object with the key's label and ID (as `pkcs11-tool --write-object --type cert` does),
+    /// after checking that it is for that key. Refuses if a certificate already has the ID.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::WrongCertificate`], [`ProvisionError::Conflict`], and token errors.
+    pub fn import_certificate(
+        &self,
+        label: &str,
+        id: &[u8],
+        der: &[u8],
+    ) -> Result<(), ProvisionError> {
+        let public = self.key_pair_public(label, id)?;
+        // Helios reads it as a P-256 device certificate at startup: check that it can.
+        DeviceCertificate::from_der(der)
+            .map_err(|error| ProvisionError::Unexpected(format!("the certificate: {error}")))?;
+        let (_, parsed) = x509_parser::parse_x509_certificate(der)
+            .map_err(|error| ProvisionError::Unexpected(format!("the certificate: {error}")))?;
+        if parsed.public_key().raw != public.spki_der.as_slice() {
+            return Err(ProvisionError::WrongCertificate(label.to_owned()));
+        }
+        let existing: Vec<_> = self
+            .objects()?
+            .into_iter()
+            .filter(|object| object.kind == ObjectKind::Certificate && object.id == id)
+            .collect();
+        if !existing.is_empty() {
+            return Err(ProvisionError::Conflict(existing));
+        }
+        let template = [
+            Attribute::Class(ObjectClass::CERTIFICATE),
+            Attribute::CertificateType(::cryptoki::object::CertificateType::X_509),
+            Attribute::Token(true),
+            Attribute::Private(false),
+            Attribute::Label(label.as_bytes().to_vec()),
+            Attribute::Id(id.to_vec()),
+            Attribute::Subject(parsed.subject().as_raw().to_vec()),
+            Attribute::Value(der.to_vec()),
+        ];
+        self.session.create_object(&template).map_err(map_error)?;
+        Ok(())
+    }
+
+    /// The public half of the key pair `label` (`id`).
+    fn key_pair_public(
+        &self,
+        label: &str,
+        id: &[u8],
+    ) -> Result<ChallengePublicKey, ProvisionError> {
+        let handle = self.single(
+            &[
+                Attribute::Class(ObjectClass::PUBLIC_KEY),
+                Attribute::Label(label.as_bytes().to_vec()),
+                Attribute::Id(id.to_vec()),
+            ],
+            "public key",
+        )?;
+        self.public_key(handle)
+    }
+
+    /// The one object matching `template`.
+    fn single(&self, template: &[Attribute], what: &str) -> Result<ObjectHandle, ProvisionError> {
+        match self.handles(template)?.as_slice() {
+            [handle] => Ok(*handle),
+            [] => Err(ProvisionError::Unexpected(format!(
+                "the token has no {what} with that label and ID"
+            ))),
+            more => Err(TokenError::Ambiguous {
+                what: format!("{what}s with that label and ID"),
+                count: more.len(),
+            }
+            .into()),
+        }
     }
 
     /// The public key labelled `label`, if there is exactly one. Public keys are visible
