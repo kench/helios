@@ -460,10 +460,12 @@ async fn keeps_at_most_sixteen_cameras() {
 #[tokio::test]
 async fn refuses_addresses_beyond_the_lan() {
     let dir = tempfile::tempdir().unwrap();
-    // The module as configured, with only its store moved.
-    let mut module = PtzModule::new(&super::PtzSettings::default());
-    module.store = dir.path().join("cameras.json");
-    let module = Arc::new(module);
+    // The module as configured, with its store in the test's directory.
+    let settings = super::PtzSettings {
+        store: dir.path().join("cameras.json"),
+        ..super::PtzSettings::default()
+    };
+    let module = Arc::new(PtzModule::new(&settings));
     let (commands, _reports) = run(&module);
     for address in ["8.8.8.8", "127.0.0.1", "2001:db8::1"] {
         let set = json!({"camera_id": "cam", "address": address});
@@ -506,4 +508,23 @@ fn the_store_round_trips_and_drops_bad_ids() {
     );
     std::fs::write(&path, "not json").unwrap();
     assert!(super::load(&path).is_err());
+}
+
+#[test]
+fn the_store_defaults_to_the_state_directory_and_must_be_absolute() {
+    let settings = |text: &str| toml::from_str::<super::PtzSettings>(text).unwrap().check();
+    let default = settings("").unwrap().unwrap();
+    assert_eq!(default.store, std::path::Path::new(super::DEFAULT_STORE));
+    let moved = settings("store = \"/var/packages/helios/var/ptz/cameras.json\"")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        moved.store,
+        std::path::Path::new("/var/packages/helios/var/ptz/cameras.json")
+    );
+    assert_eq!(
+        settings("store = \"cameras.json\""),
+        Err("modules.ptz.store must be an absolute path".into())
+    );
+    assert!(toml::from_str::<super::PtzSettings>("stores = \"/x\"").is_err());
 }

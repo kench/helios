@@ -102,6 +102,7 @@ enabled = false
 # --features module-ptz (the boards' package). Cameras are added through the Control API
 # (PutCamera) and kept in /var/lib/helios/ptz/cameras.json; only local addresses are allowed.
 enabled = false
+# store = "/var/lib/helios/ptz/cameras.json"   # the camera store (an absolute path)
 
 [modules.web]
 # The Helios console, served by the board for phones and laptops on the same network, with no

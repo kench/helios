@@ -1,7 +1,7 @@
-# Builds Helios for the Synology NAS (DS220+, DS1621+: x86_64, DSM 7.2, glibc 2.36, Linux 4.4),
-# the first part of its DSM package. Runs on pull requests that change the build, and by hand
-# (Actions tab, or `gh workflow run synology.yml --ref <branch>`); the binary is the
-# helios-synology-x86_64 artifact.
+# Builds the Synology package of Helios (dist/synology/README.md) for the DS220+ and DS1621+
+# (x86_64, DSM 7.2, glibc 2.36, Linux 4.4). Runs on pull requests that change the build, and by
+# hand (Actions tab, or `gh workflow run synology.yml --ref <branch>`); the package is the
+# helios-synology-spk artifact.
 name: Synology
 
 on:
@@ -132,4 +132,46 @@ jobs:
         with:
           name: components-synology-x86_64
           path: components
+          if-no-files-found: error
+
+  package:
+    name: Build the .spk
+    needs: [build, components]
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends xz-utils librsvg2-bin shellcheck jq
+
+      - name: Check the scripts
+        run: |
+          shellcheck dist/synology/*.sh dist/synology/bin/helios-supervise dist/synology/scripts/*
+          jq empty dist/synology/conf/privilege dist/synology/conf/resource
+
+      - name: Download the binary and bundles
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+
+      - name: Pack
+        run: |
+          helios_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          version="$helios_version-$GITHUB_RUN_NUMBER"
+          chmod 0755 artifacts/helios-synology-x86_64/helios \
+            artifacts/components-synology-x86_64/*/bin/*
+          dist/synology/build-spk.sh "$version" artifacts/helios-synology-x86_64/helios \
+            artifacts/components-synology-x86_64 spk
+          tar -tvf spk/*.spk
+          tar -xOf spk/*.spk INFO
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: helios-synology-spk
+          path: spk/*.spk
           if-no-files-found: error

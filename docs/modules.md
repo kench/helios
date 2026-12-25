@@ -283,7 +283,8 @@ PTZ cameras on the board's LAN that take VISCA over IP (BirdDog's X and P series
 others; UDP port 52381 by default): the Control API's cameras (`ListCameras`, `PutCamera`,
 `DeleteCamera`, `RecallCameraPreset`, `SaveCameraPreset`, `HomeCamera`).
 
-- **Cameras:** at most 16, kept in `/var/lib/helios/ptz/cameras.json` (0600) and reported in the
+- **Cameras:** at most 16, kept in `/var/lib/helios/ptz/cameras.json` (0600; `store` names another
+  absolute path, as the Synology package does) and reported in the
   `ptz` shadow as `cameras`, by ID: `{name?, address, port}`. `ptz.camera.set` adds or replaces
   one without contacting it; `ptz.camera.remove` removes one.
 - **Local only:** a camera's address must be private or link-local IPv4, or unique local IPv6

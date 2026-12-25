@@ -1,0 +1,3 @@
+#!/bin/sh
+# Nothing to do: etc and var (config, token, cameras, logs) are kept, as DSM does by default.
+exit 0

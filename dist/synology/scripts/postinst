@@ -1,0 +1,28 @@
+#!/bin/sh
+# After install and upgrade: the folders Helios writes, and on first install its config
+# templates. Nothing that exists is overwritten: etc and var outlive upgrades and uninstalls, so
+# a reinstalled package keeps the device's identity (its token) and config.
+set -eu
+
+target=${SYNOPKG_PKGDEST:-/var/packages/helios/target}
+var=${SYNOPKG_PKGVAR:-/var/packages/helios/var}
+etc=/var/packages/helios/etc
+
+mkdir -p "$etc" "$var/run" "$var/log" "$var/rtmp" "$var/stream/run" "$var/stream/state" \
+    "$var/ptz"
+# The token holds the device's private key.
+mkdir -p "$var/tokens"
+chmod 0700 "$var/tokens"
+
+if [ ! -e "$etc/softhsm2.conf" ]; then
+    printf '%s\n' \
+        "# SoftHSM for Helios: the token lives in the package's var folder." \
+        "directories.tokendir = $var/tokens" \
+        "objectstore.backend = file" \
+        "log.level = INFO" \
+        >"$etc/softhsm2.conf"
+fi
+# This version's template, beside the config (never over it): provisioning makes helios.toml
+# from it (README.md).
+cp "$target/share/helios.toml" "$etc/helios.toml.template"
+exit 0

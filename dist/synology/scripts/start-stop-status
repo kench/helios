@@ -1,0 +1,173 @@
+#!/bin/sh
+# DSM's control script for the Helios package (start, stop, status, prestart, prestop), run as
+# the package user (conf/privilege). It runs up to three services, each under helios-supervise:
+#
+# - stream: `helios stream-daemon`, when [modules.stream] is enabled;
+# - rtmp: nginx with the RTMP module, when [modules.stream.rtmp_ingest] is enabled too;
+# - helios: the agent itself, always, started last and stopped first.
+#
+# Config and the token's SoftHSM config are in /var/packages/helios/etc (kept on upgrade and
+# uninstall); the token, camera store, stream state, logs and PID files in
+# /var/packages/helios/var.
+set -u
+
+target=${SYNOPKG_PKGDEST:-/var/packages/helios/target}
+var=${SYNOPKG_PKGVAR:-/var/packages/helios/var}
+etc=/var/packages/helios/etc
+config=$etc/helios.toml
+softhsm_conf=$etc/softhsm2.conf
+rundir=$var/run
+logdir=$var/log
+
+# Shown to the user in DSM when an action fails.
+tell() {
+    if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" >>"$SYNOPKG_TEMP_LOGFILE"
+    fi
+    printf '%s\n' "$*" >&2
+}
+
+# Whether `enabled = true` is set in the TOML section named $1 (exactly, such as
+# modules.stream), before the next section starts.
+enabled() {
+    awk -v section="[$1]" '
+        /^[[:space:]]*\[/ {
+            line = $0
+            sub(/[[:space:]]*#.*/, "", line)
+            gsub(/[[:space:]]/, "", line)
+            inside = (line == section)
+            next
+        }
+        inside && /^[[:space:]]*enabled[[:space:]]*=/ {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*/, "", value)
+            sub(/[[:space:]]*#.*/, "", value)
+            found = (value == "true")
+            exit
+        }
+        END { exit found ? 0 : 1 }
+    ' "$config"
+}
+
+services() {
+    if enabled modules.stream; then
+        echo stream
+        if enabled modules.stream.rtmp_ingest; then
+            echo rtmp
+        fi
+    fi
+    echo helios
+}
+
+running() {
+    pid=$(cat "$rundir/$1.pid" 2>/dev/null) || return 1
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+start_service() {
+    if running "$1"; then
+        return 0
+    fi
+    case "$1" in
+    stream)
+        set -- stream env SOFTHSM2_CONF="$softhsm_conf" "$target/bin/helios" --config "$config" \
+            stream-daemon
+        ;;
+    rtmp)
+        # nginx's paths: its prefix (temp files) and a config pointing at the bundled module.
+        sed -e "s|@TARGET@|$target|g" -e "s|@RTMP@|$var/rtmp|g" "$target/share/nginx.conf.in" \
+            >"$var/rtmp/nginx.conf"
+        if ! "$target/nginx/bin/nginx" -t -q -e stderr -p "$var/rtmp" -c "$var/rtmp/nginx.conf"; then
+            tell "Helios: nginx's RTMP config is invalid; see $logdir"
+            return 1
+        fi
+        set -- rtmp "$target/nginx/bin/nginx" -e stderr -p "$var/rtmp" -c "$var/rtmp/nginx.conf" \
+            -g "daemon off;"
+        ;;
+    helios)
+        set -- helios env SOFTHSM2_CONF="$softhsm_conf" "$target/bin/helios" --config "$config"
+        ;;
+    esac
+    name=$1
+    shift
+    # setsid: its own session, so it outlives this script and DSM's process group.
+    detach=
+    if command -v setsid >/dev/null 2>&1; then
+        detach=setsid
+    fi
+    # shellcheck disable=SC2086 # detach is empty or one word
+    $detach "$target/bin/helios-supervise" "$name" "$rundir" "$logdir/$name.log" "$@" \
+        </dev/null >/dev/null 2>&1 &
+    # Give it a moment to write its PID file.
+    tries=0
+    while [ "$tries" -lt 20 ] && ! running "$name"; do
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    running "$name"
+}
+
+stop_service() {
+    pid=$(cat "$rundir/$1.pid" 2>/dev/null) || return 0
+    kill -TERM "$pid" 2>/dev/null || { rm -f "$rundir/$1.pid"; return 0; }
+    # Up to 15 s for the service to stop, then SIGKILL (as systemd's TimeoutStopSec does).
+    tries=0
+    while [ "$tries" -lt 150 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        child=$(cat "$rundir/$1.child" 2>/dev/null) && kill -KILL "$child" 2>/dev/null
+        kill -KILL "$pid" 2>/dev/null
+    fi
+    rm -f "$rundir/$1.pid" "$rundir/$1.child"
+}
+
+check() {
+    if [ ! -r "$config" ]; then
+        tell "Helios isn't provisioned: $config is missing. See the package's README."
+        return 1
+    fi
+    if [ ! -r "$softhsm_conf" ]; then
+        tell "Helios isn't provisioned: $softhsm_conf is missing. See the package's README."
+        return 1
+    fi
+    mkdir -p "$rundir" "$logdir" "$var/rtmp" "$var/stream/run" "$var/stream/state" "$var/ptz"
+}
+
+case "${1:-}" in
+prestart)
+    check || exit 1
+    exit 0
+    ;;
+start)
+    check || exit 1
+    for service in $(services); do
+        if ! start_service "$service"; then
+            tell "Helios: the $service service didn't start; see $logdir/$service.log"
+            exit 1
+        fi
+    done
+    exit 0
+    ;;
+prestop)
+    exit 0
+    ;;
+stop)
+    # Every service that may be running, whatever the config says now; the agent first.
+    for service in helios rtmp stream; do
+        stop_service "$service"
+    done
+    exit 0
+    ;;
+status)
+    if running helios; then
+        exit 0
+    fi
+    exit 3
+    ;;
+*)
+    echo "usage: $0 start|stop|status|prestart|prestop" >&2
+    exit 1
+    ;;
+esac

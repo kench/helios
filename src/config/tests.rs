@@ -846,3 +846,32 @@ fn a_build_without_the_display_module_ignores_its_section() {
         .unwrap();
     assert_eq!(config.ignored_sections, ["modules.display"]);
 }
+
+#[test]
+fn the_synology_template_loads() {
+    let files = Files::new();
+    // The template's paths are the package's; the module and CAs are this test's fakes.
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/dist/synology/helios.toml"
+    ))
+    .unwrap()
+    .replace(
+        "/var/packages/helios/target/softhsm2/lib/libsofthsm2.so",
+        &files.path("libsofthsm2.so"),
+    )
+    .replace(
+        "/var/packages/helios/etc/amazon-root-cas.pem",
+        &files.path("roots.pem"),
+    );
+
+    let config = files.load(&text).unwrap();
+
+    assert_eq!(config.pin, PinSpec::Bootstrap);
+    assert!(config.bootstrap.is_some());
+    #[cfg(feature = "module-ptz")]
+    assert_eq!(
+        config.ptz.expect("ptz is enabled").store,
+        Path::new("/var/packages/helios/var/ptz/cameras.json")
+    );
+}
