@@ -1,6 +1,8 @@
 # Publishes a Helios release to the APT repository (helios-cloud's AptRepository stack) when a
 # version tag (v<Cargo version>, for example v0.1.1) is pushed. The Debian boards (relay and
-# transcoder, arm64) install and upgrade Helios from it with unattended-upgrades.
+# transcoder, arm64) install and upgrade Helios from it with unattended-upgrades. It also
+# publishes the Synology package (<version>-1) to the Synology package source in the same
+# bucket (synology/), which DSM's Package Center polls.
 #
 # Needs, in this repository's settings:
 #   secrets.APT_SIGNING_KEY         armored private GPG key that signs the repository (no passphrase)
@@ -8,7 +10,8 @@
 #   vars.APT_DISTRIBUTION_ID        helios-cloud output AptDistributionId
 #   vars.APT_PUBLISHER_ROLE_ARN     helios-cloud output AptPublisherRoleArn
 # The publisher role trusts only this repository's v* tags (GitHub OIDC, immutable subject), and
-# may only read and write pool/main/h/helios/, dists/stable/ and keys/helios-archive-keyring.asc.
+# may only read and write pool/main/h/helios/, dists/stable/, synology/ and
+# keys/helios-archive-keyring.asc.
 name: Release
 
 on:
@@ -156,3 +159,78 @@ jobs:
         run: |
           aws cloudfront create-invalidation --distribution-id "${{ vars.APT_DISTRIBUTION_ID }}" \
             --paths '/dists/*' '/keys/*' --query Invalidation.Id --output text
+
+  # The Synology package (dist/synology), built as the Synology workflow builds it, numbered
+  # <version>-1. After `build`, which checks the tag.
+  synology:
+    name: Synology package
+    needs: build
+    uses: ./.github/workflows/synology.yml
+    with:
+      package-build: "1"
+
+  # The Synology package source that DSM's Package Center polls (Package Center > Settings >
+  # Package Sources: https://<APT repository>/synology/packages.json), in the APT repository's
+  # bucket under synology/ (helios-cloud's AptRepository stack). After the APT release, so both
+  # publish the same version or the Synology source stays at the last one.
+  publish-synology:
+    name: Publish to the Synology package source
+    needs: [synology, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # helios-cloud's AptRepositoryUrl output, which the boards' APT sources use too.
+      SOURCE_URL: https://d3uw6813xlr5jy.cloudfront.net/synology
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: helios-synology-spk
+          path: spk
+
+      - name: Build the catalog
+        run: |
+          spk=$(ls spk/*.spk)
+          case $(basename "$spk") in
+            "helios-${GITHUB_REF_NAME#v}-1-x86_64.spk") ;;
+            *) echo "::error::unexpected package $spk for $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          echo "SPK=$spk" >>"$GITHUB_ENV"
+          tar -xOf "$spk" PACKAGE_ICON_256.PNG >icon_256.png
+          python3 -I dist/synology/catalog.py "$spk" "$SOURCE_URL" >packages.json
+          cat packages.json
+
+      - name: AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.APT_PUBLISHER_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # The .spk first and the catalog last, so DSM never sees a catalog whose package isn't
+      # there yet. A published .spk is never replaced.
+      - name: Upload
+        env:
+          BUCKET: ${{ vars.APT_BUCKET }}
+        run: |
+          key="synology/$(basename "$SPK")"
+          if aws s3api head-object --bucket "$BUCKET" --key "$key" >/dev/null 2>&1; then
+            echo "::error::$key is already published"
+            exit 1
+          fi
+          aws s3 cp --only-show-errors "$SPK" "s3://$BUCKET/$key" \
+            --content-type application/octet-stream
+          aws s3 cp --only-show-errors icon_256.png "s3://$BUCKET/synology/icon_256.png" \
+            --content-type image/png
+          aws s3 cp --only-show-errors packages.json "s3://$BUCKET/synology/packages.json" \
+            --content-type application/json
+
+      - name: Invalidate the catalog
+        run: |
+          aws cloudfront create-invalidation --distribution-id "${{ vars.APT_DISTRIBUTION_ID }}" \
+            --paths '/synology/packages.json' '/synology/icon_256.png' \
+            --query Invalidation.Id --output text

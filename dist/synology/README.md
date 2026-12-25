@@ -12,9 +12,33 @@ same glibc (`bundle.sh`); `build-spk.sh` packs them.
 ## Install
 
 Package Center > Manual Install, and choose the `.spk`. DSM warns that the package isn't from
-Synology. To upgrade, install a newer `.spk` the same way.
+Synology.
 
 Helios doesn't start until the NAS is provisioned (below): starting it before says what's missing.
+
+## Updates
+
+Each Helios release (a `v*` tag, `release.yml`) also publishes its package, numbered
+`<version>-1`, to a package source in the Helios APT repository. Add it once on each NAS:
+
+1. Package Center > Settings > Package Sources > Add: name `Helios`, location
+   `https://d3uw6813xlr5jy.cloudfront.net/synology/packages.json`.
+2. To install releases by itself: Package Center > Settings > Auto-update, for Helios (or all
+   packages).
+3. If Package Center lists the update but won't install it, set Settings > General > Trust
+   Level to "Any publisher": the package isn't Synology's. (The DS220+ installed from the test
+   source without changing it.)
+
+Package Center then shows newer releases under Installed, and installs them by itself when
+auto-update is on. An update keeps the package's `etc` and `var`, so the NAS stays provisioned.
+A test build from the Synology workflow (`<version>-<run number>`) is installed by hand as
+above.
+
+How DSM uses the source (`catalog.py` writes it; Synology doesn't document it, so this is what
+DSM 7.2.2 did on a DS220+ on 2026-12-25): it asks for `packages.json` with a GET, its details in
+the query string (`arch=geminilake`, `build`, `major`, `unique`, ...), lists the package with the
+catalog's icon, offers the update when the catalog's version is newer than the installed one,
+and downloads `link` (with `mode=upgrade` and the old `pkg_version` in its query string).
 
 ## Where things are
 
