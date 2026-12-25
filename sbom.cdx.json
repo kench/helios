@@ -12,9 +12,9 @@
     ],
     "component": {
       "type": "application",
-      "bom-ref": "path+file://.#helios@0.24.0",
+      "bom-ref": "path+file://.#helios@0.25.0",
       "name": "helios",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "description": "Helios on-device agent for AWS IoT Core",
       "scope": "required",
       "licenses": [
@@ -22,31 +22,31 @@
           "expression": "CC0-1.0"
         }
       ],
-      "purl": "pkg:cargo/helios@0.24.0?download_url=file://.",
+      "purl": "pkg:cargo/helios@0.25.0?download_url=file://.",
       "components": [
         {
           "type": "library",
-          "bom-ref": "path+file://.#helios@0.24.0 bin-target-0",
+          "bom-ref": "path+file://.#helios@0.25.0 bin-target-0",
           "name": "helios",
-          "version": "0.24.0",
+          "version": "0.25.0",
           "licenses": [
             {
               "expression": "CC0-1.0"
             }
           ],
-          "purl": "pkg:cargo/helios@0.24.0?download_url=file://.#src/lib.rs"
+          "purl": "pkg:cargo/helios@0.25.0?download_url=file://.#src/lib.rs"
         },
         {
           "type": "application",
-          "bom-ref": "path+file://.#helios@0.24.0 bin-target-1",
+          "bom-ref": "path+file://.#helios@0.25.0 bin-target-1",
           "name": "helios",
-          "version": "0.24.0",
+          "version": "0.25.0",
           "licenses": [
             {
               "expression": "CC0-1.0"
             }
           ],
-          "purl": "pkg:cargo/helios@0.24.0?download_url=file://.#src/main.rs"
+          "purl": "pkg:cargo/helios@0.25.0?download_url=file://.#src/main.rs"
         }
       ]
     },
@@ -7508,7 +7508,7 @@
   ],
   "dependencies": [
     {
-      "ref": "path+file://.#helios@0.24.0",
+      "ref": "path+file://.#helios@0.25.0",
       "dependsOn": [
         "registry+https://github.com/rust-lang/crates.io-index#aes-gcm@0.11.1",
         "registry+https://github.com/rust-lang/crates.io-index#argon2@0.6.0",
