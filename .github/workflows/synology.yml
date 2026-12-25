@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/synology.yml"
+      - "dist/synology/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -74,67 +75,61 @@ jobs:
           path: target/${{ env.TARGET }}/release/helios
           if-no-files-found: error
 
-  # SoftHSM2, the PKCS#11 token Helios keeps its key in, from Debian 12: its glibc (2.36) is
-  # DSM 7.2's. The libraries it needs beyond glibc (OpenSSL 3, the C++ runtime) go beside it,
-  # found through RUNPATH, so it never loads DSM's own.
-  softhsm:
-    name: Bundle SoftHSM2 (Debian 12)
+  # The programs Helios runs beside it, from Debian 12 (dist/synology/bundle.sh): SoftHSM2, the
+  # PKCS#11 token its key is in; FFmpeg, for streams; nginx with its RTMP module, for RTMP ingest.
+  components:
+    name: Bundle SoftHSM2, FFmpeg and nginx (Debian 12)
     runs-on: ubuntu-24.04
     container: debian:bookworm
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Install
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends softhsm2 patchelf binutils
+          apt-get install -y -qq --no-install-recommends \
+            softhsm2 ffmpeg nginx libnginx-mod-rtmp patchelf binutils
 
       - name: Bundle
         run: |
-          out=softhsm2
-          mkdir -p "$out/bin" "$out/lib" "$out/copyright"
-          cp -L /usr/lib/softhsm/libsofthsm2.so "$out/lib/"
-          cp -L /usr/bin/softhsm2-util "$out/bin/"
-          # Every library they load that isn't glibc's own, with its Debian package's licence.
-          for f in "$out/lib/libsofthsm2.so" "$out/bin/softhsm2-util"; do ldd "$f"; done \
-            | awk '/=> \// {print $3}' | sort -u | while read -r lib; do
-              case "$(basename "$lib")" in
-                libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|ld-linux-x86-64.so.2) ;;
-                *)
-                  cp -L "$lib" "$out/lib/"
-                  # dpkg knows a file by the path its package installed it at, which with
-                  # merged /usr may be /lib/... while ldd says /usr/lib/... (or the reverse).
-                  real=$(readlink -f "$lib")
-                  pkg=$(dpkg -S "$lib" "$real" "${real#/usr}" "/usr${real#/usr}" 2>/dev/null \
-                    | cut -d: -f1 | head -1)
-                  if [ -z "$pkg" ]; then
-                    echo "::error::no Debian package owns $lib"; exit 1
-                  fi
-                  cp "/usr/share/doc/$pkg/copyright" "$out/copyright/$pkg"
-                  ;;
-              esac
-            done
-          cp /usr/share/doc/softhsm2/copyright "$out/copyright/softhsm2"
-          for lib in "$out"/lib/*; do patchelf --set-rpath '$ORIGIN' "$lib"; done
-          patchelf --set-rpath '$ORIGIN/../lib' "$out/bin/softhsm2-util"
-          dpkg-query -W -f '${Package} ${Version}\n' softhsm2 libssl3 libstdc++6 libgcc-s1 libsqlite3-0 \
-            2>/dev/null > "$out/VERSIONS"
-          ls -l "$out"/bin "$out"/lib; cat "$out/VERSIONS"
-
-      # Everything must resolve to the bundle or to glibc.
-      - name: Check the bundle
-        run: |
-          for f in softhsm2/lib/*.so* softhsm2/bin/softhsm2-util; do
-            echo "== $f"
-            ldd "$f" | tee /tmp/ldd
-            if grep -E '=> /(usr/)?lib' /tmp/ldd \
-                | grep -vE '/(libc|libm|libdl|libpthread|librt)\.so|ld-linux'; then
-              echo "::error::$f loads a library from outside the bundle"; exit 1
-            fi
+          dist/synology/bundle.sh components/softhsm2 \
+            lib:/usr/lib/softhsm/libsofthsm2.so bin:/usr/bin/softhsm2-util
+          dist/synology/bundle.sh components/ffmpeg bin:/usr/bin/ffmpeg bin:/usr/bin/ffprobe
+          dist/synology/bundle.sh components/nginx \
+            bin:/usr/sbin/nginx modules:/usr/lib/nginx/modules/ngx_rtmp_module.so
+          for c in components/*; do
+            echo "== $c: $(du -sh "$c" | cut -f1), $(ls "$c/lib" | wc -l) libraries"
+            cat "$c/VERSIONS"
           done
-          softhsm2/bin/softhsm2-util --version
 
-      - name: Upload the bundle
+      # Each runs from its bundle, with what Helios needs from it.
+      - name: Check the bundles
+        run: |
+          components/softhsm2/bin/softhsm2-util --version
+          ff=components/ffmpeg/bin/ffmpeg
+          "$ff" -hide_banner -version | head -1
+          for part in "protocols:rtmp" "protocols:libsrt" "demuxers:flv" "muxers:mpegts" \
+              "muxers:tee" "muxers:segment" "encoders:aac" "encoders:libx264" \
+              "filters:testsrc2"; do
+            "$ff" -hide_banner "-${part%%:*}" 2>/dev/null | grep -qw "${part#*:}" \
+              || { echo "::error::ffmpeg has no ${part#*:} (${part%%:*})"; exit 1; }
+          done
+          # A test stream as the stream module makes one: testsrc2, x264, MPEG-TS.
+          "$ff" -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30 \
+            -t 2 -c:v libx264 -preset veryfast -f mpegts /tmp/test.ts
+          ls -l /tmp/test.ts
+          # nginx reads a config that loads the bundled RTMP module.
+          mkdir -p /tmp/nginx/logs
+          printf '%s\n' "load_module $PWD/components/nginx/modules/ngx_rtmp_module.so;" \
+            'error_log stderr;' 'pid /tmp/nginx/nginx.pid;' 'events {}' \
+            'rtmp { server { listen 127.0.0.1:1935; application live { live on; } } }' \
+            > /tmp/nginx/nginx.conf
+          components/nginx/bin/nginx -t -p /tmp/nginx -c /tmp/nginx/nginx.conf
+
+      - name: Upload the bundles
         uses: actions/upload-artifact@v7
         with:
-          name: softhsm2-synology-x86_64
-          path: softhsm2
+          name: components-synology-x86_64
+          path: components
           if-no-files-found: error
