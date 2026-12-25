@@ -17,8 +17,8 @@ use secrecy::SecretString;
 
 use crate::identity::pin::PinSpec;
 use crate::provision::{
-    DEFAULT_CHALLENGE_LABEL, DEFAULT_MODULE, DEFAULT_TOKEN_LABEL, ProvisionError, ProvisionToken,
-    hex,
+    DEFAULT_CHALLENGE_LABEL, DEFAULT_KEY_LABEL, DEFAULT_MODULE, DEFAULT_TOKEN_LABEL,
+    ProvisionError, ProvisionToken, csr, hex,
 };
 
 /// Success.
@@ -124,6 +124,41 @@ struct ProvisionArgs {
 
 #[derive(Debug, Subcommand)]
 enum ProvisionCommand {
+    /// Create the token in a free slot, with its SO PIN from a file and the user PIN from
+    /// --pin-file (for a device that makes its own key, such as a Synology NAS).
+    InitToken {
+        /// Read the SO PIN from this file (mode 0400 or 0600).
+        #[arg(long)]
+        so_pin_file: PathBuf,
+    },
+    /// Generate the device key on the token and write a certification request for it, for
+    /// AWS IoT's CreateCertificateFromCsr.
+    DeviceKey {
+        /// The thing name: the request's subject is CN=<thing name>.
+        #[arg(long)]
+        thing_name: String,
+        /// The key label.
+        #[arg(long, default_value = DEFAULT_KEY_LABEL)]
+        label: String,
+        /// The key's CKA_ID, in hex.
+        #[arg(long, default_value = "01", value_parser = parse_id)]
+        id: KeyId,
+        /// Where to write the request (PEM).
+        #[arg(long, default_value = "csr.pem")]
+        csr_out: PathBuf,
+    },
+    /// Store the device key's certificate (PEM or DER) on the token, with the key's label and ID.
+    ImportCertificate {
+        /// The certificate file.
+        #[arg(long)]
+        certificate: PathBuf,
+        /// The device key label.
+        #[arg(long, default_value = DEFAULT_KEY_LABEL)]
+        label: String,
+        /// The key's CKA_ID, in hex.
+        #[arg(long, default_value = "01", value_parser = parse_id)]
+        id: KeyId,
+    },
     /// Create the PIN-less challenge key for bootstrap challenges and export its public key.
     ChallengeKey {
         /// The key label.
@@ -395,8 +430,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>, console: &mut dyn Console) 
 }
 
 fn provision(args: &ProvisionArgs, console: &mut dyn Console) -> Result<(), Failure> {
-    if let ProvisionCommand::Verify(verify_args) = &args.command {
-        return verify(args, verify_args, console);
+    match &args.command {
+        ProvisionCommand::Verify(verify_args) => return verify(args, verify_args, console),
+        ProvisionCommand::InitToken { so_pin_file } => {
+            return init_token(args, so_pin_file, console);
+        }
+        _ => {}
     }
     let token = ProvisionToken::open(&args.module, &args.token_label)?;
     let pin = read_pin(args.pin_file.as_deref(), console)?;
@@ -411,7 +450,20 @@ fn provision(args: &ProvisionArgs, console: &mut dyn Console) -> Result<(), Fail
             yes,
         } => challenge_key(&token, label, &id.0, out, *replace, *yes, console),
         ProvisionCommand::Show => show(&token, console),
-        ProvisionCommand::Verify(_) => unreachable!("handled above"),
+        ProvisionCommand::DeviceKey {
+            thing_name,
+            label,
+            id,
+            csr_out,
+        } => device_key(&token, thing_name, label, &id.0, csr_out, console),
+        ProvisionCommand::ImportCertificate {
+            certificate,
+            label,
+            id,
+        } => import_certificate(&token, certificate, label, &id.0, console),
+        ProvisionCommand::Verify(_) | ProvisionCommand::InitToken { .. } => {
+            unreachable!("handled above")
+        }
     }
 }
 
@@ -553,6 +605,84 @@ fn read_pin(pin_file: Option<&Path>, console: &mut dyn Console) -> Result<Secret
             .read_secret("Token user PIN: ")
             .map_err(|error| Failure::config(format!("can't read the PIN: {error}"))),
     }
+}
+
+fn init_token(
+    args: &ProvisionArgs,
+    so_pin_file: &Path,
+    console: &mut dyn Console,
+) -> Result<(), Failure> {
+    let Some(pin_file) = args.pin_file.as_deref() else {
+        return Err(Failure::config(
+            "init-token needs --pin-file for the new token's user PIN",
+        ));
+    };
+    let so_pin = read_pin(Some(so_pin_file), console)?;
+    let pin = read_pin(Some(pin_file), console)?;
+    ProvisionToken::init(&args.module, &args.token_label, &so_pin, &pin)?;
+    writeln!(console.out(), "created token {:?}", args.token_label)?;
+    Ok(())
+}
+
+fn device_key(
+    token: &ProvisionToken,
+    thing_name: &str,
+    label: &str,
+    id: &[u8],
+    csr_out: &Path,
+    console: &mut dyn Console,
+) -> Result<(), Failure> {
+    if csr_out.exists() {
+        return Err(Failure::error(format!(
+            "{} already exists",
+            csr_out.display()
+        )));
+    }
+    token.generate_device_key(label, id)?;
+    let request = token.certification_request(label, id, thing_name)?;
+    std::fs::write(csr_out, csr::pem("CERTIFICATE REQUEST", &request))
+        .map_err(|error| Failure::error(format!("{}: {error}", csr_out.display())))?;
+    writeln!(
+        console.out(),
+        "created device key {label:?} (CKA_ID {}) on token {:?}; request for CN={thing_name} in {}",
+        hex(id),
+        token.summary().label,
+        csr_out.display()
+    )?;
+    Ok(())
+}
+
+fn import_certificate(
+    token: &ProvisionToken,
+    path: &Path,
+    label: &str,
+    id: &[u8],
+    console: &mut dyn Console,
+) -> Result<(), Failure> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| Failure::error(format!("{}: {error}", path.display())))?;
+    let der = if bytes.starts_with(b"-----BEGIN") {
+        let (_, pem) = x509_parser::pem::parse_x509_pem(&bytes)
+            .map_err(|error| Failure::error(format!("{}: {error}", path.display())))?;
+        if pem.label != "CERTIFICATE" {
+            return Err(Failure::error(format!(
+                "{} is a PEM {:?}, not a CERTIFICATE",
+                path.display(),
+                pem.label
+            )));
+        }
+        pem.contents
+    } else {
+        bytes
+    };
+    token.import_certificate(label, id, &der)?;
+    writeln!(
+        console.out(),
+        "stored the certificate for {label:?} (CKA_ID {}) on token {:?}",
+        hex(id),
+        token.summary().label
+    )?;
+    Ok(())
 }
 
 fn challenge_key(
