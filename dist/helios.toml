@@ -8,6 +8,9 @@
 url        = "https://device-management.services.kenley.tv/v1"
 ca         = "/etc/helios/amazon-root-cas.pem"   # same Amazon root CAs as aws.root_ca
 interfaces = "auto"                              # or a list, e.g. ["eth0", "wlan0"]
+# mac_addresses = "permanent"                    # or "assigned" with a list: the named
+#                                                 # interfaces' current addresses, where the
+#                                                 # firmware sets them at boot (Synology NAS)
 timeout_ms = 10000
 challenge_key_label = "challenge-key"            # optional PIN-less key for challenges
 
@@ -102,6 +105,7 @@ enabled = false
 # --features module-ptz (the boards' package). Cameras are added through the Control API
 # (PutCamera) and kept in /var/lib/helios/ptz/cameras.json; only local addresses are allowed.
 enabled = false
+# store = "/var/lib/helios/ptz/cameras.json"   # the camera store (an absolute path)
 
 [modules.web]
 # The Helios console, served by the board for phones and laptops on the same network, with no

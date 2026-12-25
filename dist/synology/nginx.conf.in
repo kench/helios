@@ -1,0 +1,48 @@
+# nginx for Helios's RTMP ingest in the Synology package: dist/rtmp/nginx.conf with the
+# package's paths. start-stop-status fills in @TARGET@ (the package's files) and @RTMP@ (nginx's
+# prefix, in the package's var folder) and runs it as the package user.
+load_module @TARGET@/nginx/modules/ngx_rtmp_module.so;
+worker_processes 1;
+error_log stderr warn;
+pid @RTMP@/nginx.pid;
+
+events {
+    worker_connections 128;
+}
+
+rtmp {
+    access_log off;
+    server {
+        listen 1935;
+        chunk_size 4096;
+        application live {
+            live on;
+            record off;
+            allow publish all;
+            allow play 127.0.0.1;
+            deny play all;
+            on_publish http://127.0.0.1:1936/rtmp/publish;
+            on_publish_done http://127.0.0.1:1936/rtmp/publish_done;
+            notify_method post;
+            drop_idle_publisher 10s;
+        }
+    }
+}
+
+http {
+    access_log off;
+    client_body_temp_path @RTMP@/body;
+    proxy_temp_path @RTMP@/proxy;
+    fastcgi_temp_path @RTMP@/fastcgi;
+    uwsgi_temp_path @RTMP@/uwsgi;
+    scgi_temp_path @RTMP@/scgi;
+    server {
+        listen 127.0.0.1:1937;
+        location = /stat {
+            rtmp_stat all;
+        }
+        location / {
+            return 404;
+        }
+    }
+}

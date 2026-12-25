@@ -1,0 +1,109 @@
+#!/bin/sh
+# Runs one of the Synology package's services and restarts it when it exits: DSM runs a
+# package's start-stop-status script but doesn't watch what it starts, where systemd's Restart=
+# does on the boards.
+#
+#   helios-supervise NAME RUNDIR LOGFILE COMMAND [ARGUMENTS...]
+#
+# - Restarts COMMAND 2 s after it exits, doubling to at most 60 s while it keeps failing within a
+#   minute of starting; a run of a minute or more resets the delay.
+# - Exit status 78 (EX_CONFIG, a configuration error) stops it, as RestartPreventExitStatus=78
+#   does in the units: restarting can't fix the config.
+# - SIGTERM (start-stop-status stop) is passed to COMMAND, and the supervisor exits once it has.
+# - COMMAND's output goes to LOGFILE, which is rotated to LOGFILE.1 past 5 MB.
+# - RUNDIR/NAME.pid is the supervisor's PID, RUNDIR/NAME.child COMMAND's.
+set -u
+
+name=$1
+rundir=$2
+logfile=$3
+shift 3
+
+max_log_bytes=5242880
+fifo="$rundir/$name.log.fifo"
+child=
+writer=
+stopping=
+
+note() {
+    printf '%s helios-supervise[%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$*" >>"$logfile"
+}
+
+# Appends lines to the log, rotating it when it passes max_log_bytes (checked every 200 lines).
+write_log() {
+    lines=0
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >>"$logfile"
+        lines=$((lines + 1))
+        if [ "$lines" -ge 200 ]; then
+            lines=0
+            size=$(wc -c <"$logfile" 2>/dev/null || echo 0)
+            if [ "$size" -gt "$max_log_bytes" ]; then
+                mv -f "$logfile" "$logfile.1"
+            fi
+        fi
+    done
+}
+
+# shellcheck disable=SC2317 # called by the trap below
+stop() {
+    stopping=1
+    if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null
+    fi
+}
+trap stop TERM INT
+
+echo $$ >"$rundir/$name.pid"
+rm -f "$fifo"
+mkfifo -m 0600 "$fifo"
+write_log <"$fifo" &
+writer=$!
+# Held open for writing, so the writer doesn't see end-of-file between runs.
+exec 3>"$fifo"
+
+delay=2
+while :; do
+    started=$(date +%s)
+    note "starting: $*"
+    "$@" >&3 2>&3 &
+    child=$!
+    echo "$child" >"$rundir/$name.child"
+    # wait returns early when a trapped signal arrives: wait again until the child has gone.
+    status=0
+    wait "$child" || status=$?
+    while kill -0 "$child" 2>/dev/null; do
+        status=0
+        wait "$child" || status=$?
+    done
+    child=
+    rm -f "$rundir/$name.child"
+    if [ -n "$stopping" ]; then
+        note "stopped (exit status $status)"
+        break
+    fi
+    if [ "$status" -eq 78 ]; then
+        note "exited with status 78 (configuration error): not restarting"
+        break
+    fi
+    ran=$(($(date +%s) - started))
+    if [ "$ran" -ge 60 ]; then
+        delay=2
+    fi
+    note "exited with status $status after ${ran} s: restarting in ${delay} s"
+    sleep "$delay" &
+    wait $! 2>/dev/null
+    if [ -n "$stopping" ]; then
+        note "stopped"
+        break
+    fi
+    delay=$((delay * 2))
+    if [ "$delay" -gt 60 ]; then
+        delay=60
+    fi
+done
+
+exec 3>&-
+wait "$writer" 2>/dev/null
+rm -f "$fifo" "$rundir/$name.pid"
+exit 0

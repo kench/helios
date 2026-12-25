@@ -38,8 +38,8 @@ use crate::mqtt::envelope::timestamp;
 use crate::router::{Outcome, PendingCommand, codes};
 
 const MODULE: &str = "ptz";
-/// The store Helios writes.
-const STORE: &str = "/var/lib/helios/ptz/cameras.json";
+/// The store Helios writes, unless `modules.ptz.store` names another.
+pub(crate) const DEFAULT_STORE: &str = "/var/lib/helios/ptz/cameras.json";
 /// At most this many cameras.
 pub(crate) const MAX_CAMERAS: usize = 16;
 
@@ -48,11 +48,18 @@ pub(crate) const MAX_CAMERAS: usize = 16;
 #[serde(default, deny_unknown_fields)]
 pub struct PtzSettings {
     pub(crate) enabled: bool,
+    /// The camera store: an absolute path, in a directory only Helios may write (it creates the
+    /// directory, 0700). A host without systemd's state directory, such as the Synology package,
+    /// names one of its own.
+    pub(crate) store: PathBuf,
 }
 
 impl Default for PtzSettings {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            store: DEFAULT_STORE.into(),
+        }
     }
 }
 
@@ -61,8 +68,11 @@ impl PtzSettings {
     ///
     /// # Errors
     ///
-    /// None yet; the signature matches the other modules'.
+    /// When `store` isn't an absolute path.
     pub(crate) fn check(self) -> Result<Option<Self>, String> {
+        if !self.store.is_absolute() {
+            return Err("modules.ptz.store must be an absolute path".into());
+        }
         Ok(self.enabled.then_some(self))
     }
 }
@@ -107,9 +117,9 @@ pub struct PtzModule {
 impl PtzModule {
     /// The module, for checked settings.
     #[must_use]
-    pub fn new(_settings: &PtzSettings) -> Self {
+    pub fn new(settings: &PtzSettings) -> Self {
         Self {
-            store: STORE.into(),
+            store: settings.store.clone(),
             timing: visca::Timing::default(),
             allowed: is_local,
             sequence: AtomicU32::new(0),

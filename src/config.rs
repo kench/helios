@@ -208,6 +208,7 @@ struct BootstrapSection {
     ca: PathBuf,
     #[serde(default)]
     interfaces: Option<InterfacesSetting>,
+    mac_addresses: Option<String>,
     timeout_ms: Option<u64>,
     challenge_key_label: Option<String>,
 }
@@ -616,6 +617,22 @@ impl BootstrapSection {
                 return Err("bootstrap.interfaces must not be an empty list".to_owned());
             }
             Some(InterfacesSetting::List(names)) => Interfaces::Named(names),
+        };
+        let interfaces = match (self.mac_addresses.as_deref(), interfaces) {
+            (None | Some("permanent"), interfaces) => interfaces,
+            (Some("assigned"), Interfaces::Named(names)) => Interfaces::Assigned(names),
+            (Some("assigned"), _) => {
+                return Err(
+                    "bootstrap.mac_addresses = \"assigned\" needs bootstrap.interfaces to name \
+                     the interfaces"
+                        .to_owned(),
+                );
+            }
+            (Some(other), _) => {
+                return Err(format!(
+                    "bootstrap.mac_addresses must be \"permanent\" or \"assigned\", not {other:?}"
+                ));
+            }
         };
         Ok(BootstrapConfig {
             roots: roots("bootstrap.ca", &self.ca)?,

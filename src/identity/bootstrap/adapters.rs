@@ -9,6 +9,12 @@
 //! if sysfs says it was assigned permanently (`addr_assign_type` 0). A randomized address
 //! (NetworkManager Wi-Fi MAC randomization, or a board that makes one up at boot) wouldn't
 //! match the bootstrap service's records.
+//!
+//! The exception is a platform whose firmware sets each adapter's real address at boot, so the
+//! chip's own is a placeholder: a Synology NAS, whose Realtek adapters report `00:e0:4c:68:00:02`
+//! as permanent while DSM gives them Synology's addresses (`addr_assign_type` 3, on Linux 4.4,
+//! which has no `IFLA_PERM_ADDRESS`). There `bootstrap.mac_addresses = "assigned"` uses the named
+//! interfaces' current addresses.
 
 use crate::sysfs::on_usb;
 
@@ -134,6 +140,9 @@ pub enum Interfaces {
     Auto,
     /// Exactly these interfaces, for platforms where auto-detection picks the wrong ones.
     Named(Vec<String>),
+    /// Exactly these interfaces, with the addresses they have now (`bootstrap.mac_addresses =
+    /// "assigned"`), for platforms whose firmware sets the real address at boot.
+    Assigned(Vec<String>),
 }
 
 /// Why the adapters couldn't be found. All of these are configuration problems, so they are
@@ -152,6 +161,9 @@ pub enum AdapterError {
     /// A configured interface has no permanent MAC address.
     #[error("network interface {0:?} has no permanent MAC address")]
     NoPermanentAddress(String),
+    /// A configured interface has no usable current address.
+    #[error("network interface {0:?} has no MAC address")]
+    NoAddress(String),
     /// sysfs couldn't be read.
     #[error("{path}: {source}")]
     Io {
@@ -237,6 +249,20 @@ pub fn find_adapters(
                 adapters.push(adapter(name, &interface, mac));
             }
         }
+        Interfaces::Assigned(names) => {
+            let mut names = names.clone();
+            names.sort();
+            names.dedup();
+            for name in names {
+                let interface = net.join(&name);
+                if name.contains('/') || !interface.exists() {
+                    return Err(AdapterError::NotFound(name));
+                }
+                let mac =
+                    current_mac(&interface).ok_or_else(|| AdapterError::NoAddress(name.clone()))?;
+                adapters.push(adapter(name, &interface, mac));
+            }
+        }
     }
     if adapters.is_empty() {
         return Err(AdapterError::NoBuiltInAdapter);
@@ -295,6 +321,11 @@ fn permanent_mac(
     if read_trimmed(&interface.join("addr_assign_type")).as_deref() != Some(NET_ADDR_PERM) {
         return None;
     }
+    current_mac(interface)
+}
+
+/// The interface's current address, if it is a MAC address and not all zeros.
+fn current_mac(interface: &Path) -> Option<MacAddress> {
     read_trimmed(&interface.join("address"))?
         .parse::<MacAddress>()
         .ok()
@@ -567,6 +598,88 @@ mod tests {
         let error = find_adapters(sysfs.path(), &Interfaces::Auto, &Kernel::default()).unwrap_err();
 
         assert!(matches!(error, AdapterError::NoBuiltInAdapter));
+    }
+
+    /// A DS220+ on DSM 7.2 (Linux 4.4): two built-in Realtek ports whose chips report a
+    /// placeholder as permanent, and Synology's addresses set by DSM at boot.
+    fn synology_ds220() -> Sysfs {
+        let sysfs = Sysfs::new();
+        for (name, path, address) in [
+            (
+                "eth0",
+                "pci0000:00/0000:00:13.0/0000:01:00.0",
+                "00:11:32:00:00:01",
+            ),
+            (
+                "eth1",
+                "pci0000:00/0000:00:13.1/0000:02:00.0",
+                "00:11:32:00:00:02",
+            ),
+        ] {
+            sysfs.add(Interface {
+                addr_assign_type: Some("3"),
+                ..Interface::ethernet(name, path, address)
+            });
+        }
+        sysfs.add(Interface {
+            addr_assign_type: Some("3"),
+            ..Interface::ethernet(
+                "eth2",
+                "pci0000:00/0000:00:14.0/0000:03:00.0",
+                "00:00:00:00:00:00",
+            )
+        });
+        sysfs
+    }
+
+    #[test]
+    fn assigned_addresses_are_used_only_when_asked_for() {
+        let sysfs = synology_ds220();
+        // Linux 4.4 has no IFLA_PERM_ADDRESS; the chips' own is a placeholder.
+        let kernel = Kernel::default()
+            .with("eth0", Err(io::Error::other("unsupported")))
+            .with("eth1", Err(io::Error::other("unsupported")));
+
+        let error = find_adapters(sysfs.path(), &Interfaces::Auto, &kernel).unwrap_err();
+        assert!(matches!(error, AdapterError::NoBuiltInAdapter), "{error:?}");
+        let error = find_adapters(
+            sysfs.path(),
+            &Interfaces::Named(vec!["eth0".into()]),
+            &kernel,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, AdapterError::NoPermanentAddress(_)),
+            "{error:?}"
+        );
+
+        let adapters = find_adapters(
+            sysfs.path(),
+            &Interfaces::Assigned(vec!["eth1".into(), "eth0".into(), "eth1".into()]),
+            &kernel,
+        )
+        .unwrap();
+
+        let found: Vec<_> = adapters
+            .iter()
+            .map(|a| (a.interface_name.as_str(), a.mac, a.kind))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("eth0", mac("00:11:32:00:00:01"), AdapterKind::Ethernet),
+                ("eth1", mac("00:11:32:00:00:02"), AdapterKind::Ethernet),
+            ]
+        );
+        for (name, expected) in [("eth9", "does not exist"), ("eth2", "has no MAC address")] {
+            let error = find_adapters(
+                sysfs.path(),
+                &Interfaces::Assigned(vec![name.into()]),
+                &kernel,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[test]

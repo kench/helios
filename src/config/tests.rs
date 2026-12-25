@@ -157,6 +157,41 @@ fn reads_the_optional_bootstrap_settings() {
 }
 
 #[test]
+fn assigned_mac_addresses_need_named_interfaces() {
+    let files = Files::new();
+
+    let config = files
+        .load(&files.bootstrap("interfaces = [\"eth0\", \"eth1\"]\nmac_addresses = \"assigned\""))
+        .unwrap();
+    assert_eq!(
+        config.bootstrap.unwrap().interfaces,
+        Interfaces::Assigned(vec!["eth0".into(), "eth1".into()])
+    );
+    let permanent = files
+        .load(&files.bootstrap("interfaces = [\"eth0\"]\nmac_addresses = \"permanent\""))
+        .unwrap();
+    assert_eq!(
+        permanent.bootstrap.unwrap().interfaces,
+        Interfaces::Named(vec!["eth0".into()])
+    );
+
+    for (extra, expected) in [
+        ("mac_addresses = \"assigned\"", "needs bootstrap.interfaces"),
+        (
+            "interfaces = \"auto\"\nmac_addresses = \"assigned\"",
+            "needs bootstrap.interfaces",
+        ),
+        (
+            "interfaces = [\"eth0\"]\nmac_addresses = \"current\"",
+            "must be \"permanent\" or",
+        ),
+    ] {
+        let message = files.error(&files.bootstrap(extra));
+        assert!(message.contains(expected), "{extra}: {message}");
+    }
+}
+
+#[test]
 fn reads_the_optional_identity_settings() {
     let files = Files::new();
     let text = files.local("").replace(
@@ -845,4 +880,33 @@ fn a_build_without_the_display_module_ignores_its_section() {
         .load(&files.local("\n[modules.display]\nenabled = true\nbold_font = 5\n"))
         .unwrap();
     assert_eq!(config.ignored_sections, ["modules.display"]);
+}
+
+#[test]
+fn the_synology_template_loads() {
+    let files = Files::new();
+    // The template's paths are the package's; the module and CAs are this test's fakes.
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/dist/synology/helios.toml"
+    ))
+    .unwrap()
+    .replace(
+        "/var/packages/helios/target/softhsm2/lib/libsofthsm2.so",
+        &files.path("libsofthsm2.so"),
+    )
+    .replace(
+        "/var/packages/helios/etc/amazon-root-cas.pem",
+        &files.path("roots.pem"),
+    );
+
+    let config = files.load(&text).unwrap();
+
+    assert_eq!(config.pin, PinSpec::Bootstrap);
+    assert!(config.bootstrap.is_some());
+    #[cfg(feature = "module-ptz")]
+    assert_eq!(
+        config.ptz.expect("ptz is enabled").store,
+        Path::new("/var/packages/helios/var/ptz/cameras.json")
+    );
 }

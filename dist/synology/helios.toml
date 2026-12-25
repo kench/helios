@@ -1,0 +1,75 @@
+# Helios config for the Synology package: /var/packages/helios/etc/helios.toml. No secrets go in
+# this file. The package installs this as helios.toml.template; provisioning makes helios.toml
+# from it (README.md). The settings are dist/helios.toml's, with the package's paths:
+#
+#   /var/packages/helios/target   the package's files (replaced on upgrade)
+#   /var/packages/helios/etc      this config, the SoftHSM config, the root CAs (kept)
+#   /var/packages/helios/var      the token, cameras, stream state, logs (kept)
+
+[bootstrap]
+url        = "https://device-management.services.kenley.tv/v1"
+ca         = "/var/packages/helios/etc/amazon-root-cas.pem"
+# DSM sets each port's Synology address at boot, and the Realtek chips report a placeholder as
+# permanent: name the NAS's ports (ls /sys/class/net) and use the addresses DSM assigned.
+interfaces = ["eth0", "eth1"]
+mac_addresses = "assigned"
+timeout_ms = 10000
+challenge_key_label = "challenge-key"
+
+[device]
+# thing_name = "t-..."   # optional with bootstrap: cross-checks the service's value
+
+[identity]
+pkcs11_module = "/var/packages/helios/target/softhsm2/lib/libsofthsm2.so"
+certificate   = "token"
+pin           = "bootstrap"
+allow_final_pin_try = false
+sign_timeout_ms     = 5000
+# token_copy stays "direct": SoftHSM uses the token in /var/packages/helios/var/tokens.
+
+[aws]
+root_ca = "/var/packages/helios/etc/amazon-root-cas.pem"
+
+[mqtt]
+port           = 8883
+keep_alive_s   = 60
+queue_messages = 1000
+commands       = ["topics", "aws-iot-commands"]
+helios_shadow_interval_s = 60
+
+[clock]
+warn_offset_s = 60
+
+[modules.ptz]
+# PTZ cameras on the LAN over VISCA over IP: presets and home, added through the Control API.
+enabled = true
+store = "/var/packages/helios/var/ptz/cameras.json"
+
+[modules.web]
+# The console on port 8080, for phones and laptops on the same network: open
+# http://<the NAS's address>:8080/ (DSM's own mDNS doesn't announce helios-<name>.local). DSM's
+# firewall decides who may reach it (Control Panel > Security > Firewall: "Helios console").
+enabled = false
+# name = "nyc-nas"
+# password_hash = "$argon2id$v=19$..."   # `helios web hash-password`
+listen = "0.0.0.0:8080"
+console_dir = "/var/packages/helios/target/console"
+role = "relay"
+
+[modules.stream]
+# Streams through FFmpeg to SRT listeners. A NAS has no hardware encoder: stream a camera's own
+# H.264 over RTMP with a profile of video = "copy".
+enabled = false
+ffmpeg = "/var/packages/helios/target/ffmpeg/bin/ffmpeg"
+control_socket = "/var/packages/helios/var/stream/run/control.sock"
+state_dir = "/var/packages/helios/var/stream/state"
+runtime_dir = "/var/packages/helios/var/stream/run"
+client_user = "helios"
+
+[modules.stream.rtmp_ingest]
+# nginx's RTMP server on port 1935, for cameras that push RTMP (DSM's firewall: "Helios RTMP
+# ingest"); the hooks and statistics stay on loopback.
+enabled = false
+port = 1935
+hook_port = 1936
+stat_url = "http://127.0.0.1:1937/stat"

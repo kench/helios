@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Helios's package icon: a sun on a dark tile. -->
+  <rect width="256" height="256" rx="48" fill="#1b2433"/>
+  <g stroke="#f5b83d" stroke-width="14" stroke-linecap="round">
+    <line x1="128" y1="28" x2="128" y2="58"/>
+    <line x1="128" y1="198" x2="128" y2="228"/>
+    <line x1="28" y1="128" x2="58" y2="128"/>
+    <line x1="198" y1="128" x2="228" y2="128"/>
+    <line x1="57" y1="57" x2="78" y2="78"/>
+    <line x1="178" y1="178" x2="199" y2="199"/>
+    <line x1="57" y1="199" x2="78" y2="178"/>
+    <line x1="178" y1="78" x2="199" y2="57"/>
+  </g>
+  <circle cx="128" cy="128" r="46" fill="#f5b83d"/>
+</svg>
