@@ -46,10 +46,25 @@ console" (TCP 8080) and "Helios RTMP ingest" (TCP 1935). Allow them only from th
 
 ## Provisioning
 
-Not automated yet (helios-provisioning). A NAS is provisioned like a board: a token with the
-device key in `/var/packages/helios/var/tokens`, its registration with the bootstrap service, and
-`/var/packages/helios/etc/helios.toml` made from the template, with the Amazon root CAs beside it.
-Run Helios's commands as the package user, with the package's SoftHSM config:
+helios-provisioning's `prepare-nas.sh` provisions a NAS over SSH, from macOS or Linux. Unlike
+the other devices, a NAS makes its own key: the package's Helios creates the token, the device
+key and its certification request (`helios provision init-token`, `device-key`), and after AWS
+IoT signs the request, stores the certificate (`import-certificate`) and checks the identity
+(`verify`). The request is the only part of the identity that leaves the NAS. The resulting
+`/var/packages/helios/etc/helios.toml` is the template with the device's values.
+
+DSM gives each port Synology's MAC address at boot, while the ports' Realtek chips report a
+placeholder (`00:e0:4c:68:00:02`) as permanent, and Linux 4.4 has no `IFLA_PERM_ADDRESS`. So
+the config names the ports and uses the addresses DSM assigned:
+
+```toml
+[bootstrap]
+interfaces = ["eth0", "eth1"]
+mac_addresses = "assigned"
+```
+
+To run Helios's commands by hand, run them as the package user with the package's SoftHSM
+config:
 
 ```sh
 sudo -u helios env SOFTHSM2_CONF=/var/packages/helios/etc/softhsm2.conf \
