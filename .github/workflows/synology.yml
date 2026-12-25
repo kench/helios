@@ -100,7 +100,14 @@ jobs:
                 libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|ld-linux-x86-64.so.2) ;;
                 *)
                   cp -L "$lib" "$out/lib/"
-                  pkg=$(dpkg -S "$(readlink -f "$lib")" | cut -d: -f1 | head -1)
+                  # dpkg knows a file by the path its package installed it at, which with
+                  # merged /usr may be /lib/... while ldd says /usr/lib/... (or the reverse).
+                  real=$(readlink -f "$lib")
+                  pkg=$(dpkg -S "$lib" "$real" "${real#/usr}" "/usr${real#/usr}" 2>/dev/null \
+                    | cut -d: -f1 | head -1)
+                  if [ -z "$pkg" ]; then
+                    echo "::error::no Debian package owns $lib"; exit 1
+                  fi
                   cp "/usr/share/doc/$pkg/copyright" "$out/copyright/$pkg"
                   ;;
               esac
