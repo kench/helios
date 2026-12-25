@@ -1,7 +1,9 @@
 # Builds the Synology package of Helios (dist/synology/README.md) for the DS220+ and DS1621+
-# (x86_64, DSM 7.2, glibc 2.36, Linux 4.4). Runs on pull requests that change the build, and by
-# hand (Actions tab, or `gh workflow run synology.yml --ref <branch>`); the package is the
-# helios-synology-spk artifact.
+# (x86_64, DSM 7.2, glibc 2.36, Linux 4.4). Runs on pull requests that change the build, by
+# hand (Actions tab, or `gh workflow run synology.yml --ref <branch>`), and from release.yml,
+# which publishes the package to the Synology package source; the package is the
+# helios-synology-spk artifact. Its version is <Helios version>-<package build>: the run number
+# here, 1 for a release, so a release is newer than the test builds before it.
 name: Synology
 
 on:
@@ -13,6 +15,12 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      package-build:
+        description: The package's build number (the part after the Helios version)
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -146,7 +154,8 @@ jobs:
       - name: Install
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends xz-utils librsvg2-bin shellcheck jq
+          apt-get install -y -qq --no-install-recommends xz-utils librsvg2-bin shellcheck jq \
+            python3
 
       - name: Check the scripts
         run: |
@@ -156,18 +165,29 @@ jobs:
       - name: Download the binary and bundles
         uses: actions/download-artifact@v7
         with:
+          pattern: "*-synology-x86_64"
           path: artifacts
 
       - name: Pack
+        env:
+          PACKAGE_BUILD: ${{ inputs.package-build }}
         run: |
           helios_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          version="$helios_version-$GITHUB_RUN_NUMBER"
+          version="$helios_version-${PACKAGE_BUILD:-$GITHUB_RUN_NUMBER}"
           chmod 0755 artifacts/helios-synology-x86_64/helios \
             artifacts/components-synology-x86_64/*/bin/*
           dist/synology/build-spk.sh "$version" artifacts/helios-synology-x86_64/helios \
             artifacts/components-synology-x86_64 spk
           tar -tvf spk/*.spk
           tar -xOf spk/*.spk INFO
+
+      - name: Check the catalog
+        run: |
+          python3 -I dist/synology/catalog.py spk/*.spk https://example.invalid/synology \
+            >packages.json
+          jq -e '.packages | length == 1 and (.[0] | .package == "helios" and (.md5 | length) == 32
+            and .size > 0 and (.link | startswith("https://example.invalid/synology/helios-")))' \
+            packages.json
 
       - name: Upload the package
         uses: actions/upload-artifact@v7
