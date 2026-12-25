@@ -157,6 +157,41 @@ fn reads_the_optional_bootstrap_settings() {
 }
 
 #[test]
+fn assigned_mac_addresses_need_named_interfaces() {
+    let files = Files::new();
+
+    let config = files
+        .load(&files.bootstrap("interfaces = [\"eth0\", \"eth1\"]\nmac_addresses = \"assigned\""))
+        .unwrap();
+    assert_eq!(
+        config.bootstrap.unwrap().interfaces,
+        Interfaces::Assigned(vec!["eth0".into(), "eth1".into()])
+    );
+    let permanent = files
+        .load(&files.bootstrap("interfaces = [\"eth0\"]\nmac_addresses = \"permanent\""))
+        .unwrap();
+    assert_eq!(
+        permanent.bootstrap.unwrap().interfaces,
+        Interfaces::Named(vec!["eth0".into()])
+    );
+
+    for (extra, expected) in [
+        ("mac_addresses = \"assigned\"", "needs bootstrap.interfaces"),
+        (
+            "interfaces = \"auto\"\nmac_addresses = \"assigned\"",
+            "needs bootstrap.interfaces",
+        ),
+        (
+            "interfaces = [\"eth0\"]\nmac_addresses = \"current\"",
+            "must be \"permanent\" or",
+        ),
+    ] {
+        let message = files.error(&files.bootstrap(extra));
+        assert!(message.contains(expected), "{extra}: {message}");
+    }
+}
+
+#[test]
 fn reads_the_optional_identity_settings() {
     let files = Files::new();
     let text = files.local("").replace(
