@@ -21,12 +21,13 @@ Helios doesn't start until the NAS is provisioned (below): starting it before sa
 Each Helios release (a `v*` tag, `release.yml`) also publishes its package, numbered
 `<version>-1`, to a package source in the Helios APT repository. Add it once on each NAS:
 
-1. Package Center > Settings > General: Trust Level "Any publisher" (the package isn't
-   Synology's).
-2. Package Center > Settings > Package Sources > Add: name `Helios`, location
+1. Package Center > Settings > Package Sources > Add: name `Helios`, location
    `https://d3uw6813xlr5jy.cloudfront.net/synology/packages.json`.
-3. To install releases by itself: Package Center > Settings > Auto-update, for Helios (or all
+2. To install releases by itself: Package Center > Settings > Auto-update, for Helios (or all
    packages).
+3. If Package Center lists the update but won't install it, set Settings > General > Trust
+   Level to "Any publisher": the package isn't Synology's. (The DS220+ installed from the test
+   source without changing it.)
 
 Package Center then shows newer releases under Installed, and installs them by itself when
 auto-update is on. An update keeps the package's `etc` and `var`, so the NAS stays provisioned.
