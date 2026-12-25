@@ -109,7 +109,7 @@ jobs:
           components/softhsm2/bin/softhsm2-util --version
           ff=components/ffmpeg/bin/ffmpeg
           "$ff" -hide_banner -version | head -1
-          for part in "protocols:rtmp" "protocols:libsrt" "demuxers:flv" "muxers:mpegts" \
+          for part in "protocols:rtmp" "protocols:srt" "demuxers:flv" "muxers:mpegts" \
               "muxers:tee" "muxers:segment" "encoders:aac" "encoders:libx264" \
               "filters:testsrc2"; do
             "$ff" -hide_banner "-${part%%:*}" 2>/dev/null | grep -qw "${part#*:}" \
