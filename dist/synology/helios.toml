@@ -9,7 +9,10 @@
 [bootstrap]
 url        = "https://device-management.services.kenley.tv/v1"
 ca         = "/var/packages/helios/etc/amazon-root-cas.pem"
-interfaces = "auto"
+# DSM sets each port's Synology address at boot, and the Realtek chips report a placeholder as
+# permanent: name the NAS's ports (ls /sys/class/net) and use the addresses DSM assigned.
+interfaces = ["eth0", "eth1"]
+mac_addresses = "assigned"
 timeout_ms = 10000
 challenge_key_label = "challenge-key"
 
