@@ -230,8 +230,8 @@ fn steering_runs_a_controller_per_automatic_uplink() {
     assert_eq!(second["wwan0"], 6000);
     assert_eq!(steering.targets(&rules)["wwan0"], 6000);
     let mut status = BTreeMap::from([
-        ("wwan0".to_owned(), Applied::applied(6000)),
-        ("eth0".to_owned(), Applied::applied(9000)),
+        ("wwan0".to_owned(), Applied::at_rate(6000)),
+        ("eth0".to_owned(), Applied::at_rate(9000)),
     ]);
     steering.annotate(&mut status);
     let annotated = status["wwan0"].auto.clone().expect("automatic");

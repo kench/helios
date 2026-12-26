@@ -80,6 +80,7 @@ pub struct Rule {
 
 impl Rule {
     /// A fixed rule.
+    #[cfg(test)]
     pub(crate) fn fixed(pattern: &str, rate_kbps: u32) -> Self {
         Self {
             pattern: pattern.into(),
@@ -429,7 +430,8 @@ pub(crate) struct Applied {
 }
 
 impl Applied {
-    pub(crate) fn applied(rate_kbps: u32) -> Self {
+    /// Applied, at `rate_kbps`.
+    pub(crate) fn at_rate(rate_kbps: u32) -> Self {
         Self {
             state: "applied".into(),
             error: None,

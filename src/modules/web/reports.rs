@@ -203,6 +203,12 @@ fn stream_reported(report: &Value, r: &Value) -> Option<Value> {
         integer(r, &["bitrate_ceiling_kbps"]),
     );
     put_int(&mut out, "sourceKbps", integer(r, &["source_kbps"]));
+    let cap = integer(r, &["bitrate_cap_kbps"]).filter(|kbps| *kbps > 0);
+    let reason = string(r, &["bitrate_cap_reason"]).filter(|reason| *reason == "shaping");
+    if let (Some(cap), Some(reason)) = (cap, reason) {
+        out.insert("bitrateCapKbps".into(), json!(cap));
+        out.insert("bitrateCapReason".into(), json!(reason));
+    }
     put_str(&mut out, "lastError", string(r, &["last_error"]));
     if let Some(encoder) = at(r, &["encoder"]).filter(|e| e.is_object()) {
         out.insert("encoder".into(), encoder_of(encoder));
@@ -522,10 +528,32 @@ fn uplink_shaping(s: &Value) -> Option<Value> {
         "queue",
         string(s, &["queue"]).filter(|q| matches!(*q, "cake" | "htb")),
     );
+    put_value(&mut out, "auto", at(s, &["auto"]).and_then(automatic));
     for class in ["control", "stream"] {
         put_value(&mut out, class, at(s, &[class]).and_then(class_stats));
     }
     put_str(&mut out, "error", string(s, &["error"]));
+    Some(Value::Object(out))
+}
+
+/// An automatic uplink's controller, if its bounds, phase and signal are ones the API knows.
+fn automatic(a: &Value) -> Option<Value> {
+    let rate = |key: &str| whole(a, &[key]).filter(|r| (100..=1_000_000).contains(r));
+    let mut out = Map::new();
+    for (key, name) in [
+        ("start_kbps", "startKbps"),
+        ("min_kbps", "minKbps"),
+        ("max_kbps", "maxKbps"),
+    ] {
+        out.insert(name.into(), json!(rate(key)?));
+    }
+    let phase = string(a, &["phase"]).filter(|p| matches!(*p, "fast_start" | "tracking"))?;
+    let signal = string(a, &["signal"]).filter(|s| matches!(*s, "srtla" | "none"))?;
+    out.insert("phase".into(), json!(phase));
+    out.insert("signal".into(), json!(signal));
+    for (key, name) in [("delay_ms", "delayMs"), ("baseline_ms", "baselineMs")] {
+        put_int(&mut out, name, integer(a, &[key]).filter(|ms| *ms >= 0));
+    }
     Some(Value::Object(out))
 }
 
@@ -559,10 +587,28 @@ fn shaping(net: Option<&Value>) -> Result<Value, Refusal> {
     let source = string(report, &["source"])
         .filter(|s| matches!(*s, "config" | "control"))
         .unwrap_or("config");
-    Ok(json!({ "rules": rules, "source": source }))
+    let mut out = json!({ "rules": rules, "source": source });
+    put_threshold(&mut out, report);
+    Ok(out)
 }
 
-/// One rule as the API shows it, if its match and rate fit the contract.
+/// The delay threshold for automatic rules, and where it comes from, if the device reports
+/// one in the contract's range (a Helios before automatic shaping doesn't).
+pub(crate) fn put_threshold(out: &mut Value, report: &Value) {
+    let Some(out) = out.as_object_mut() else {
+        return;
+    };
+    let ms = integer(report, &["delay_threshold_ms"]).filter(|ms| (10..=500).contains(ms));
+    let source =
+        string(report, &["delay_threshold_source"]).filter(|s| matches!(*s, "config" | "control"));
+    if let (Some(ms), Some(source)) = (ms, source) {
+        out.insert("delayThresholdMs".into(), json!(ms));
+        out.insert("delayThresholdSource".into(), json!(source));
+    }
+}
+
+/// One rule as the API shows it, if its match and figures fit the contract: a fixed rule is
+/// `{match, rateKbps}`; an automatic one adds `auto` and what it sets.
 pub(crate) fn shaping_rule(rule: &Value) -> Option<Value> {
     let pattern = string(rule, &["match"])?;
     let rate = whole(rule, &["rate_kbps"]).filter(|r| (100..=1_000_000).contains(r))?;
@@ -575,7 +621,26 @@ pub(crate) fn shaping_rule(rule: &Value) -> Option<Value> {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    fits.then(|| json!({ "match": pattern, "rateKbps": rate }))
+    if !fits {
+        return None;
+    }
+    let mut out = Map::new();
+    out.insert("match".into(), json!(pattern));
+    out.insert("rateKbps".into(), json!(rate));
+    if boolean(rule, &["auto"]) == Some(true) {
+        out.insert("auto".into(), json!(true));
+        if boolean(rule, &["start_from_stream"]) == Some(true) {
+            out.insert("startFromStream".into(), json!(true));
+        }
+        for (key, name) in [("min_kbps", "minKbps"), ("max_kbps", "maxKbps")] {
+            // A bound outside the contract's range leaves the whole rule out.
+            if at(rule, &[key]).is_some() {
+                let bound = whole(rule, &[key]).filter(|r| (100..=1_000_000).contains(r))?;
+                out.insert(name.into(), json!(bound));
+            }
+        }
+    }
+    Some(Value::Object(out))
 }
 
 fn public_check(

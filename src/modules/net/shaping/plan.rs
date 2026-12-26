@@ -49,7 +49,7 @@ pub(crate) fn changes(
                 );
             }
             (Some(wanted), Queue::Ours { rate_kbps, .. }) if *rate_kbps == Some(wanted) => {
-                steady.insert(name.clone(), Applied::applied(wanted));
+                steady.insert(name.clone(), Applied::at_rate(wanted));
             }
             (Some(wanted), _) => changes.push(Change::Set {
                 index: *index,
@@ -114,7 +114,7 @@ pub(crate) fn reconcile(
         match result {
             Ok(kind) => {
                 if let Some((name, rate)) = set {
-                    outcome.status.insert(name, Applied::applied(rate));
+                    outcome.status.insert(name, Applied::at_rate(rate));
                 }
                 outcome.applied.push((change, kind));
             }
