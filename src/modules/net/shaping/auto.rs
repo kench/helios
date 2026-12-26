@@ -192,9 +192,13 @@ impl Controller {
             && let Some(kbps) = sample.stream_kbps
         {
             let start = start_rate(&self.rule, Some(kbps), self.min, self.max);
-            if start != self.start && (self.signal_at.is_none() || self.idle(now)) {
+            // A stream's encoder starts after its sender's links are up, so its bitrate can
+            // come after the signal: in fast start, before any cut, a higher start still
+            // counts.
+            let early = self.phase == Phase::FastStart && start > self.start;
+            if start != self.start && (self.signal_at.is_none() || self.idle(now) || early) {
                 self.start = start;
-                if self.signal_at.is_none() {
+                if self.signal_at.is_none() || (early && self.rate < start) {
                     self.rate = start;
                 }
             }

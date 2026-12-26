@@ -823,7 +823,7 @@ impl<'a> Streams<'a> {
 
     /// Writes `<runtime_dir>/uplinks.json` for automatic uplink shaping (LLD 3, section 11.11):
     /// each connected srtla link's figures by interface (`links`), and the bitrate of the
-    /// running streams whose bond uses each interface (`stream_kbps`, their own bitrate, not a
+    /// streams set live whose bond uses each interface (`stream_kbps`, their own bitrate, not a
     /// cap). Nothing while no sender runs for an srtla output: a configured one, or a stream's
     /// own `srtla://` destination (`stream:<id>`).
     fn write_uplinks(&self) {
@@ -833,7 +833,10 @@ impl<'a> Streams<'a> {
         }
         let mut stream_kbps: BTreeMap<String, u32> = BTreeMap::new();
         for entry in &self.entries {
-            if entry.job.is_none() {
+            // From the moment it's set live: a stream's own srtla:// destination starts its
+            // sender first and its encoder only once the links are up, and the controller's
+            // start rate needs the bitrate by then.
+            if !entry.desired_live {
                 continue;
             }
             for interface in self.senders.bonded_interfaces(&entry.config.output) {

@@ -120,6 +120,35 @@ fn a_stream_starting_later_moves_the_start_before_any_signal() {
 }
 
 #[test]
+fn a_streams_bitrate_after_the_signal_still_moves_the_start_in_fast_start() {
+    // As a stream's own srtla:// destination does it: the sender's links first, the encoder
+    // (and so the stream's bitrate) a few seconds later.
+    let mut rule = automatic(Some(500));
+    rule.start_from_stream = true;
+    let mut controller = Controller::new(&rule, None);
+    let start = Instant::now();
+    let link = Link {
+        rtt_ms: 50.0,
+        rtt_min_ms: 50.0,
+        bitrate_kbps: 0.0,
+    };
+    let quiet = Sample {
+        link: Some(link),
+        ..Sample::default()
+    };
+    controller.step(&quiet, 30, start);
+    let streaming = Sample {
+        link: Some(link),
+        stream_kbps: Some(2500),
+        ..Sample::default()
+    };
+    let rate = controller.step(&streaming, 30, start + Duration::from_secs(1));
+    assert_eq!(controller.status().start_kbps, 3125);
+    assert!(rate >= 3125, "{rate}");
+    assert_eq!(controller.status().phase, Phase::FastStart);
+}
+
+#[test]
 fn fast_start_finds_a_link_well_above_the_start() {
     // A 20 Mbit/s link, 12 Mbit/s offered, starting at 1000.
     let mut controller = Controller::new(&automatic(Some(1000)), None);
