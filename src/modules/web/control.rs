@@ -152,10 +152,12 @@ pub(crate) async fn handle(
         ("GET", ["cameras"]) => read(device, Read::ListCameras).await,
         ("GET", ["shaping"]) => read(device, Read::GetShaping).await,
         ("PUT", ["shaping"]) => match shaping_args(body) {
-            Ok(rules) => shaping_set(device, json!({ "set": rules })).await,
+            Ok(args) => shaping_set(device, args).await,
             Err(message) => Answer::error(400, "ValidationException", message),
         },
-        ("DELETE", ["shaping"]) => shaping_set(device, json!({ "configured": {} })).await,
+        ("DELETE", ["shaping"]) => {
+            shaping_set(device, json!({ "rules": { "configured": {} } })).await
+        }
         ("POST", ["streams", stream, "start"]) => {
             stream_change(device, stream, "start", Map::new()).await
         }
@@ -443,42 +445,62 @@ async fn wifi_command(
     }
 }
 
-/// PutUplinkShaping's rules as `net.shaping.set` takes them (snake_case); the device checks
-/// the values.
+/// PutUplinkShaping's body as `net.shaping.set` takes it (snake_case): `{rules: {set}}`, and
+/// the delay threshold if there's one. The device checks the values.
 pub(crate) fn shaping_args(body: &Value) -> Result<Value, String> {
+    const SHAPE: &str = "each rule is {match, rateKbps} with auto, startFromStream, minKbps \
+                         and maxKbps for an automatic one";
+    let body = body.as_object().ok_or("the body is an object")?;
+    if let Some(extra) = body
+        .keys()
+        .find(|k| !matches!(k.as_str(), "rules" | "delayThresholdMs"))
+    {
+        return Err(format!("unknown member {extra}"));
+    }
     let rules = body
         .get("rules")
         .and_then(Value::as_array)
         .ok_or("rules is required, a list")?;
-    rules
+    let rules = rules
         .iter()
         .map(|rule| {
-            let rule = rule.as_object().ok_or("each rule is {match, rateKbps}")?;
-            if let Some(extra) = rule
-                .keys()
-                .find(|k| !matches!(k.as_str(), "match" | "rateKbps"))
-            {
-                return Err(format!("unknown member rules.{extra}"));
+            let rule = rule.as_object().ok_or(SHAPE)?;
+            let mut out = Map::new();
+            for (key, value) in rule {
+                let name = match key.as_str() {
+                    "match" => "match",
+                    "rateKbps" => "rate_kbps",
+                    "auto" => "auto",
+                    "startFromStream" => "start_from_stream",
+                    "minKbps" => "min_kbps",
+                    "maxKbps" => "max_kbps",
+                    _ => return Err(format!("unknown member rules.{key}")),
+                };
+                out.insert(name.into(), value.clone());
             }
-            match (rule.get("match"), rule.get("rateKbps")) {
-                (Some(pattern), Some(rate)) => Ok(json!({ "match": pattern, "rate_kbps": rate })),
-                _ => Err("each rule is {match, rateKbps}".to_owned()),
+            if !(out.contains_key("match") && out.contains_key("rate_kbps")) {
+                return Err(SHAPE.to_owned());
             }
+            Ok(Value::Object(out))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut args = json!({ "rules": { "set": rules } });
+    if let Some(ms) = body.get("delayThresholdMs") {
+        args["delay_threshold_ms"] = ms.clone();
+    }
+    Ok(args)
 }
 
 /// Runs `net.shaping.set` and answers as the cloud does: the rules that now apply, or
 /// ShapingRefused when the device can't take them.
-async fn shaping_set(device: &Device, rules: Value) -> Answer {
+async fn shaping_set(device: &Device, args: Value) -> Answer {
     let outcome = device
         .router
         .dispatch(Command {
             id: new_id(),
             module: "net".into(),
             name: "shaping.set".into(),
-            args: json!({ "rules": rules }),
+            args,
             deadline: None,
             local: true,
         })
@@ -496,7 +518,9 @@ async fn shaping_set(device: &Device, rules: Value) -> Answer {
                 .get("source")
                 .and_then(Value::as_str)
                 .unwrap_or("config");
-            Answer::ok(200, json!({ "rules": rules, "source": source }))
+            let mut body = json!({ "rules": rules, "source": source });
+            reports::put_threshold(&mut body, &result);
+            Answer::ok(200, body)
         }
         Outcome::Err { code, message } => match code.as_str() {
             codes::INVALID_MESSAGE => Answer::error(400, "ValidationException", message),

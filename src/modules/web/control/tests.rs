@@ -402,15 +402,31 @@ fn shaping_rules_go_to_the_device_in_snake_case() {
     let body = json!({"rules": [{"match": "enx*", "rateKbps": 5000}, {"match": "wwan0", "rateKbps": 4000}]});
     assert_eq!(
         shaping_args(&body).unwrap(),
-        json!([{"match": "enx*", "rate_kbps": 5000}, {"match": "wwan0", "rate_kbps": 4000}])
+        json!({"rules": {"set": [{"match": "enx*", "rate_kbps": 5000}, {"match": "wwan0", "rate_kbps": 4000}]}})
     );
-    assert_eq!(shaping_args(&json!({"rules": []})).unwrap(), json!([]));
+    assert_eq!(
+        shaping_args(&json!({"rules": []})).unwrap(),
+        json!({"rules": {"set": []}})
+    );
+    let automatic = json!({
+        "rules": [{"match": "wwan*", "rateKbps": 500, "auto": true, "startFromStream": true, "minKbps": 500, "maxKbps": 9000}],
+        "delayThresholdMs": 40,
+    });
+    assert_eq!(
+        shaping_args(&automatic).unwrap(),
+        json!({
+            "rules": {"set": [{"match": "wwan*", "rate_kbps": 500, "auto": true, "start_from_stream": true, "min_kbps": 500, "max_kbps": 9000}]},
+            "delay_threshold_ms": 40,
+        })
+    );
     for bad in [
         json!({}),
+        json!([]),
         json!({"rules": {}}),
         json!({"rules": ["enx*"]}),
         json!({"rules": [{"match": "enx*"}]}),
         json!({"rules": [{"match": "enx*", "rateKbps": 5000, "burst": 1}]}),
+        json!({"rules": [], "threshold": 30}),
     ] {
         assert!(shaping_args(&bad).is_err(), "{bad}");
     }

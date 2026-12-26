@@ -237,7 +237,7 @@ The network interfaces, read-only over rtnetlink. Needs no extra permissions and
 | Routing | `source_route`: `{table, rule}` when `helios-routes` gives the interface its own table; `rule` is true once each address has its `from` rule |
 | Public address | `public_ipv4`: `{address, checked_at}`, from the bootstrap API's egress echo, for each interface with `rule: true` (`public_address_check`) |
 | Wi-Fi | `wifi`: `ssid`, `bssid`, `frequency_mhz`, `signal_dbm` (in 5 dB steps), from nl80211 |
-| Shaping | `shaping`, on each interface a rule matches: `rate_kbps`, `state` (`applied`, `foreign_qdisc`, `failed` with `error`), `queue` (`cake`, `htb`), and `control` and `stream`'s `sent_bytes`, `backlog_bytes`, `drops` |
+| Shaping | `shaping`, on each interface a rule matches: `rate_kbps` (the rate applied now), `state` (`applied`, `foreign_qdisc`, `failed` with `error`), `queue` (`cake`, `htb`), `control` and `stream`'s `sent_bytes`, `backlog_bytes`, `drops`, and for an automatic rule `auto`: `start_kbps`, `min_kbps`, `max_kbps`, `phase` (`fast_start`, `tracking`), `signal` (`srtla`, `none`), `delay_ms`, `baseline_ms` |
 
 - **Public address checks:** at start, when the uplink's address or route changes, and about
   every 15 minutes. After a failure, the last address stays, with `error` and `failed_at`.
@@ -277,7 +277,24 @@ the board, where Helios's own traffic goes first.
 - **Rules:** in order, the first matching an interface applies: `[[modules.net.shaping]]` in
   `helios.toml` (`match`, `rate_kbps`), or the Control API's (`PutUplinkShaping`, as
   `net.shaping.set`), saved in `/var/lib/helios/net/shaping.json` until `ResetUplinkShaping`.
-  The shadow's top-level `shaping` is `{rules, source}` (`config` or `control`).
+  The shadow's top-level `shaping` is `{rules, source, delay_threshold_ms,
+  delay_threshold_source}` (`config` or `control`).
+- **Automatic rules** (`auto = true`; LLD 3, 11.11): `helios-routes.service` sets the rate once a
+  second from the delay the uplink adds under load: srtla_send's round trip above its minimum,
+  less the wait in Helios's own queue (CAKE's stream tins; 5 ms assumed for HTB). The stream
+  daemon writes each link's figures, by interface, to `/run/helios-stream/uplinks.json`.
+  - **Cut:** the delay above `shaping_delay_ms` (default 30; the Control API's
+    `delayThresholdMs` wins) two updates in a row, and not falling, cuts the rate to 90% of the
+    link's estimated rate: what was sent over one plus the delay's growth a second. Then 2 s
+    with no raise.
+  - **Raise:** low delay with the link busy (75% of the rate) or Helios's queue dropping
+    doubles the rate each second until the first cut (fast start), then adds 5% a second.
+  - **Idle:** 30 s under 50% drifts it back to the start rate, and fast start begins again.
+  - **Start:** `rate_kbps`, or (`start_from_stream`, or no rate) the bitrate of the streams
+    bonding the uplink times 1.25. Within `min_kbps` and `max_kbps` (defaults 500 and 100,000).
+  - **No signal:** no srtla link on the uplink for 10 s holds the start rate.
+  - The rate changes in place (CAKE's rate, or HTB's classes), with no packets lost, and the
+    status in `/run/helios-routes/shaping.json` has each uplink's applied rate.
 - **Queues:** `helios-routes.service` puts CAKE (`diffserv4`, the tin chosen by the firewall
   mark) on each matching uplink, or HTB with fq_codel where the kernel has no CAKE, as root
   qdisc `4845:`. A root qdisc someone else added is left alone (`foreign_qdisc`). It checks the

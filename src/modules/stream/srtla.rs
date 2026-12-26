@@ -9,7 +9,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -71,6 +71,8 @@ struct Sender {
     output: Output,
     port: u16,
     ips: Vec<Ipv4Addr>,
+    /// Each candidate uplink's interface and address, to name a link's interface.
+    interfaces: Vec<(String, Ipv4Addr)>,
     /// Uplinks left out because a preferred one shares their public address (LLD 3, 3.5.1).
     standby: Vec<Standby>,
     /// Working links kept in the bond until one of the uplinks replacing them registers.
@@ -232,6 +234,7 @@ impl Senders {
                 }
             }
             self.senders.get_mut(&name).expect("listed").standby = standby;
+            self.senders.get_mut(&name).expect("listed").interfaces = candidates;
             let needed = wanted.contains(&name.as_str());
             let idle = self.idle;
             let sender = self.senders.get_mut(&name).expect("listed");
@@ -381,6 +384,66 @@ impl Senders {
         }
     }
 
+    /// Each connected link's figures, by the interface it's on, for automatic uplink shaping
+    /// (LLD 3, section 11.11; `helios net routes` reads them from `uplinks.json`): `rtt_ms`,
+    /// `rtt_min_ms` and what was sent on it (`bitrate_kbps`). A link missing either round trip
+    /// is left out.
+    pub(crate) fn uplink_figures(&self) -> Map<String, Value> {
+        let mut figures = Map::new();
+        for sender in self.senders.values() {
+            if sender.job.is_none() {
+                continue;
+            }
+            let links = sender
+                .stats
+                .as_ref()
+                .and_then(|stats| stats.get("links"))
+                .and_then(Value::as_array);
+            for link in links.into_iter().flatten() {
+                let ip = link
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .and_then(|ip| ip.parse::<Ipv4Addr>().ok());
+                let interface = ip.and_then(|ip| {
+                    sender
+                        .interfaces
+                        .iter()
+                        .find(|(_, address)| *address == ip)
+                        .map(|(name, _)| name.clone())
+                });
+                let connected = link.get("connected").and_then(Value::as_bool) == Some(true)
+                    && link.get("timed_out").and_then(Value::as_bool) != Some(true);
+                let number = |key: &str| link.get(key).and_then(Value::as_f64);
+                if let (Some(interface), true, Some(rtt), Some(rtt_min)) =
+                    (interface, connected, number("rtt_ms"), number("rtt_min_ms"))
+                {
+                    let kbps = number("bitrate_bytes_per_sec").unwrap_or(0.0) * 8.0 / 1000.0;
+                    figures.insert(
+                        interface,
+                        json!({"rtt_ms": rtt, "rtt_min_ms": rtt_min, "bitrate_kbps": kbps}),
+                    );
+                }
+            }
+        }
+        figures
+    }
+
+    /// The interfaces an output's sender bonds now.
+    pub(crate) fn bonded_interfaces(&self, output: &str) -> Vec<String> {
+        let Some(sender) = self.senders.get(output) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = sender
+            .interfaces
+            .iter()
+            .filter(|(_, ip)| sender.ips.contains(ip))
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// The next time a sender needs looking at.
     pub(crate) fn next_wake(&self) -> Option<Instant> {
         self.senders
@@ -429,6 +492,7 @@ impl Sender {
             output,
             port,
             ips: Vec::new(),
+            interfaces: Vec::new(),
             standby: Vec::new(),
             held: Vec::new(),
             job: None,

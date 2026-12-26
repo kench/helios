@@ -90,10 +90,14 @@ pub(super) fn run(
                 let shaper = routes::Shaping {
                     queues: &Tc,
                     configured: &settings.shaping,
+                    configured_delay_ms: settings.shaping_delay_ms,
                     store: Path::new(shaping::STORE),
+                    signals: Path::new(shaping::SIGNALS),
                     kinds: queue.kinds(),
                 };
-                let shaped = routes::shape(&Rtnetlink, &shaper, &skip)?;
+                // Once: automatic rules hold their start rate.
+                let mut steering = routes::Steering::default();
+                let shaped = routes::shape(&Rtnetlink, &shaper, &skip, &mut steering, None)?;
                 writeln!(output, "{} queue changes", shaped.applied.len())?;
                 for (name, applied) in &shaped.status {
                     match &applied.error {

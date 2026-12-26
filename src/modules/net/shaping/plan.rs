@@ -1,5 +1,6 @@
 //! What uplink shaping changes (LLD 3, section 11.5): for each uplink a rule matches, Helios's
-//! queue at the rule's rate, unless someone else's qdisc is there; on the rest, none of Helios's.
+//! queue at the rule's rate (or an automatic rule's current one, section 11.11), unless someone
+//! else's qdisc is there; on the rest, none of Helios's.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -21,33 +22,39 @@ pub(crate) enum Change {
 }
 
 /// The changes that take `links` (index and name, the ones that may be shaped) from `queues` to
-/// what `rules` want, and what's true of each matched uplink that no change will alter.
+/// what `rules` want, and what's true of each matched uplink that no change will alter. An
+/// uplink in `targets` (automatic rules) takes that rate rather than its rule's.
 pub(crate) fn changes(
     links: &[(u32, String)],
     rules: &[Rule],
     queues: &BTreeMap<u32, Queue>,
+    targets: &BTreeMap<String, u32>,
 ) -> (Vec<Change>, BTreeMap<String, Applied>) {
     let mut changes = Vec::new();
     let mut steady = BTreeMap::new();
     for (index, name) in links {
         let queue = queues.get(index).unwrap_or(&Queue::Default);
-        match (rule_for(rules, name), queue) {
+        let rule = rule_for(rules, name);
+        let wanted = rule.map(|rule| {
+            targets
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| rule.base_kbps())
+        });
+        match (wanted, queue) {
             (Some(_), Queue::Foreign(kind)) => {
                 steady.insert(
                     name.clone(),
-                    Applied {
-                        state: "foreign_qdisc".into(),
-                        error: Some(format!("{kind} is already the root qdisc")),
-                    },
+                    Applied::not("foreign_qdisc", format!("{kind} is already the root qdisc")),
                 );
             }
-            (Some(rule), Queue::Ours { rate_kbps, .. }) if *rate_kbps == Some(rule.rate_kbps) => {
-                steady.insert(name.clone(), applied());
+            (Some(wanted), Queue::Ours { rate_kbps, .. }) if *rate_kbps == Some(wanted) => {
+                steady.insert(name.clone(), Applied::at_rate(wanted));
             }
-            (Some(rule), _) => changes.push(Change::Set {
+            (Some(wanted), _) => changes.push(Change::Set {
                 index: *index,
                 name: name.clone(),
-                rate_kbps: rule.rate_kbps,
+                rate_kbps: wanted,
             }),
             (None, Queue::Ours { .. }) => changes.push(Change::Remove {
                 index: *index,
@@ -57,13 +64,6 @@ pub(crate) fn changes(
         }
     }
     (changes, steady)
-}
-
-fn applied() -> Applied {
-    Applied {
-        state: "applied".into(),
-        error: None,
-    }
 }
 
 /// What one reconcile did.
@@ -88,9 +88,10 @@ pub(crate) fn reconcile(
     links: &[(u32, String)],
     rules: &[Rule],
     kinds: &[Kind],
+    targets: &BTreeMap<String, u32>,
 ) -> io::Result<Outcome> {
     let current = queues.queues()?;
-    let (changes, status) = changes(links, rules, &current);
+    let (changes, status) = changes(links, rules, &current, targets);
     let mut outcome = Outcome {
         status,
         ..Outcome::default()
@@ -105,27 +106,23 @@ pub(crate) fn reconcile(
                 let queue = current.get(index).unwrap_or(&Queue::Default);
                 (
                     queues.set(*index, *rate_kbps, queue, kinds).map(Some),
-                    Some(name.clone()),
+                    Some((name.clone(), *rate_kbps)),
                 )
             }
             Change::Remove { index, .. } => (queues.remove(*index).map(|()| None), None),
         };
         match result {
             Ok(kind) => {
-                if let Some(name) = set {
-                    outcome.status.insert(name, applied());
+                if let Some((name, rate)) = set {
+                    outcome.status.insert(name, Applied::at_rate(rate));
                 }
                 outcome.applied.push((change, kind));
             }
             Err(error) => {
-                if let Some(name) = set {
-                    outcome.status.insert(
-                        name,
-                        Applied {
-                            state: "failed".into(),
-                            error: Some(error.to_string()),
-                        },
-                    );
+                if let Some((name, _)) = set {
+                    outcome
+                        .status
+                        .insert(name, Applied::not("failed", error.to_string()));
                 }
                 outcome.failed.push((change, error.to_string()));
             }

@@ -9,13 +9,30 @@ use super::kernel::{
     htb_classes, htb_queue, marks_control, missing, parse_class, parse_root, tcmsg,
 };
 use super::plan::{Change, changes, reconcile, remove};
-use super::{Rule, Source, check, effective, report, rule_for, rules_report, save, status};
+use super::{
+    Effective, Rule, Saved, Source, check, check_delay, effective, report, rule_for, rules_report,
+    save, status,
+};
 use crate::modules::net::routes::kernel::attribute;
 
 pub(crate) fn rule(pattern: &str, rate_kbps: u32) -> Rule {
+    Rule::fixed(pattern, rate_kbps)
+}
+
+/// An automatic rule.
+pub(crate) fn automatic(pattern: &str, rate_kbps: Option<u32>) -> Rule {
     Rule {
-        pattern: pattern.into(),
+        auto: true,
         rate_kbps,
+        ..Rule::fixed(pattern, 0)
+    }
+}
+
+/// Saved rules with no threshold.
+fn saved(rules: &[Rule]) -> Saved {
+    Saved {
+        rules: rules.to_vec(),
+        delay_threshold_ms: None,
     }
 }
 
@@ -45,11 +62,66 @@ fn rules_are_checked_as_the_contract_checks_them() {
 }
 
 #[test]
+fn automatic_rules_are_checked_too() {
+    assert_eq!(automatic("wwan*", None).problem(), None);
+    assert_eq!(automatic("wwan*", Some(4000)).problem(), None);
+    let with = |min: Option<u32>, rate: Option<u32>, max: Option<u32>| Rule {
+        min_kbps: min,
+        max_kbps: max,
+        ..automatic("wwan0", rate)
+    };
+    assert_eq!(with(Some(1000), Some(3000), Some(9000)).problem(), None);
+    assert_eq!(with(Some(3000), Some(3000), Some(3000)).problem(), None);
+    assert!(with(Some(4000), Some(3000), None).problem().is_some());
+    assert!(with(None, Some(3000), Some(2000)).problem().is_some());
+    assert!(with(Some(5000), None, Some(4000)).problem().is_some());
+    assert!(with(Some(99), None, None).problem().is_some());
+    // A fixed rule needs a rate, and none of the automatic fields.
+    let mut fixed = rule("eth0", 3000);
+    fixed.rate_kbps = None;
+    assert!(fixed.problem().is_some());
+    for change in [
+        |r: &mut Rule| r.min_kbps = Some(1000),
+        |r: &mut Rule| r.max_kbps = Some(9000),
+        |r: &mut Rule| r.start_from_stream = true,
+    ] {
+        let mut fixed = rule("eth0", 3000);
+        change(&mut fixed);
+        assert!(fixed.problem().is_some(), "{fixed:?}");
+    }
+    assert!(check_delay(30).is_ok());
+    assert!(check_delay(9).is_err() && check_delay(501).is_err());
+}
+
+#[test]
+fn automatic_rules_fill_in_their_defaults() {
+    let bare = automatic("wwan*", None);
+    assert_eq!(bare.bounds(), (500, 100_000));
+    assert_eq!(bare.base_kbps(), 500);
+    assert!(bare.follows_stream());
+    let reported = bare.reported();
+    assert_eq!(reported.rate_kbps, Some(500));
+    assert!(reported.start_from_stream);
+    // A rate outside the defaults widens them.
+    assert_eq!(automatic("x", Some(300)).bounds(), (300, 100_000));
+    assert_eq!(automatic("x", Some(200_000)).bounds(), (500, 200_000));
+    assert!(!automatic("x", Some(3000)).follows_stream());
+    assert_eq!(
+        serde_json::to_value(automatic("wwan*", Some(3000))).ok(),
+        Some(json!({"match": "wwan*", "rate_kbps": 3000, "auto": true}))
+    );
+    let parsed: Rule = toml::from_str("match = \"wwan*\"\nauto = true\nmax_kbps = 20000\n")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(parsed.max_kbps, Some(20000));
+    assert_eq!(parsed.rate_kbps, None);
+}
+
+#[test]
 fn the_first_matching_rule_applies() {
     let rules = [rule("wwan0", 4000), rule("ww*", 2000), rule("*", 1000)];
-    assert_eq!(rule_for(&rules, "wwan0").map(|r| r.rate_kbps), Some(4000));
-    assert_eq!(rule_for(&rules, "wwan1").map(|r| r.rate_kbps), Some(2000));
-    assert_eq!(rule_for(&rules, "eth0").map(|r| r.rate_kbps), Some(1000));
+    assert_eq!(rule_for(&rules, "wwan0").map(Rule::base_kbps), Some(4000));
+    assert_eq!(rule_for(&rules, "wwan1").map(Rule::base_kbps), Some(2000));
+    assert_eq!(rule_for(&rules, "eth0").map(Rule::base_kbps), Some(1000));
     assert_eq!(rule_for(&rules[..1], "eth0"), None);
 }
 
@@ -59,19 +131,42 @@ fn saved_rules_win_until_they_are_removed() {
     let store = dir.path().join("net/shaping.json");
     let configured = [rule("eth0", 2000)];
     assert_eq!(
-        effective(&configured, &store).unwrap(),
-        (configured.to_vec(), Source::Config)
+        effective(&configured, 30, &store).unwrap(),
+        Effective::configured(&configured, 30)
     );
-    save(&store, Some(&[rule("wwan*", 3000)])).unwrap();
+    save(&store, Some(&saved(&[rule("wwan*", 3000)]))).unwrap();
+    let now = effective(&configured, 30, &store).unwrap();
     assert_eq!(
-        effective(&configured, &store).unwrap(),
-        (vec![rule("wwan*", 3000)], Source::Control)
+        (
+            now.rules,
+            now.source,
+            now.delay_threshold_ms,
+            now.delay_source
+        ),
+        (
+            vec![rule("wwan*", 3000)],
+            Source::Control,
+            30,
+            Source::Config
+        )
     );
+    // The threshold set with them wins too.
+    let with_delay = Saved {
+        delay_threshold_ms: Some(45),
+        ..saved(&[automatic("wwan*", Some(3000))])
+    };
+    save(&store, Some(&with_delay)).unwrap();
+    let now = effective(&configured, 30, &store).unwrap();
+    assert_eq!(
+        (now.delay_threshold_ms, now.delay_source),
+        (45, Source::Control)
+    );
+    assert!(now.rules[0].auto);
     // Saving none is still saving: the Control API's empty list turns shaping off.
-    save(&store, Some(&[])).unwrap();
+    save(&store, Some(&saved(&[]))).unwrap();
     assert_eq!(
-        effective(&configured, &store).unwrap(),
-        (Vec::new(), Source::Control)
+        effective(&configured, 30, &store).unwrap().rules,
+        Vec::<Rule>::new()
     );
     {
         use std::os::unix::fs::PermissionsExt;
@@ -80,24 +175,40 @@ fn saved_rules_win_until_they_are_removed() {
     }
     save(&store, None).unwrap();
     save(&store, None).unwrap();
-    assert_eq!(effective(&configured, &store).unwrap().1, Source::Config);
+    assert_eq!(
+        effective(&configured, 30, &store).unwrap().source,
+        Source::Config
+    );
     std::fs::write(
         &store,
         r#"{"version": 1, "rules": [{"match": "x", "rate_kbps": 5}]}"#,
     )
     .unwrap();
-    assert!(effective(&configured, &store).is_err());
+    assert!(effective(&configured, 30, &store).is_err());
 }
 
 #[test]
 fn the_rules_report_names_their_source() {
     assert_eq!(
-        rules_report(&[rule("enx*", 5000)], Source::Control),
-        json!({"rules": [{"match": "enx*", "rate_kbps": 5000}], "source": "control"})
+        rules_report(&Effective {
+            rules: vec![rule("enx*", 5000)],
+            source: Source::Control,
+            delay_threshold_ms: 40,
+            delay_source: Source::Control,
+        }),
+        json!({
+            "rules": [{"match": "enx*", "rate_kbps": 5000}], "source": "control",
+            "delay_threshold_ms": 40, "delay_threshold_source": "control",
+        })
     );
     assert_eq!(
-        rules_report(&[], Source::Config),
-        json!({"rules": [], "source": "config"})
+        rules_report(&Effective::configured(&[automatic("wwan*", None)], 30)),
+        json!({
+            "rules": [{
+                "match": "wwan*", "rate_kbps": 500, "auto": true, "start_from_stream": true,
+            }],
+            "source": "config", "delay_threshold_ms": 30, "delay_threshold_source": "config",
+        })
     );
 }
 
@@ -134,7 +245,7 @@ fn plans_set_replace_and_remove_but_leave_foreign_queues() {
         (4, ours(Kind::Htb, Some(2500))),
         (5, ours(Kind::Cake, Some(1000))),
     ]);
-    let (planned, steady) = changes(&links, &rules, &queues);
+    let (planned, steady) = changes(&links, &rules, &queues, &BTreeMap::new());
     assert_eq!(
         planned,
         [
@@ -206,23 +317,23 @@ fn reconciles_with_cake_falls_back_to_htb_and_reports_a_missing_queue() {
     let rules = [rule("*", 5000)];
     let both = [Kind::Cake, Kind::Htb];
     let cake = Fake::new(true, true, BTreeMap::new());
-    let outcome = reconcile(&cake, &links, &rules, &both).unwrap();
+    let outcome = reconcile(&cake, &links, &rules, &both, &BTreeMap::new()).unwrap();
     assert_eq!(outcome.applied[0].1, Some(Kind::Cake));
     assert_eq!(outcome.status["eth0"].state, "applied");
     // Nothing more to do the second time.
     assert!(
-        reconcile(&cake, &links, &rules, &both)
+        reconcile(&cake, &links, &rules, &both, &BTreeMap::new())
             .unwrap()
             .applied
             .is_empty()
     );
 
     let htb = Fake::new(false, true, BTreeMap::new());
-    let outcome = reconcile(&htb, &links, &rules, &both).unwrap();
+    let outcome = reconcile(&htb, &links, &rules, &both, &BTreeMap::new()).unwrap();
     assert_eq!(outcome.applied[0].1, Some(Kind::Htb));
 
     let neither = Fake::new(false, false, BTreeMap::new());
-    let outcome = reconcile(&neither, &links, &rules, &both).unwrap();
+    let outcome = reconcile(&neither, &links, &rules, &both, &BTreeMap::new()).unwrap();
     assert!(outcome.applied.is_empty());
     assert_eq!(outcome.status["eth0"].state, "failed");
     assert_eq!(
@@ -284,20 +395,21 @@ fn nest(kind: u16, children: &[(u16, Vec<u8>)]) -> (u16, Vec<u8>) {
 
 #[test]
 fn cake_counters_split_helios_from_the_streams() {
-    let tin = |sent: u64, backlog: u32, drops: u32| {
+    let tin = |sent: u64, backlog: u32, drops: u32, delay: u32| {
         vec![
             (3, sent.to_ne_bytes().to_vec()),
             (4, drops.to_ne_bytes().to_vec()),
             (11, backlog.to_ne_bytes().to_vec()),
+            (19, delay.to_ne_bytes().to_vec()),
         ]
     };
     let tins = nest(
         10,
         &[
-            nest(1, &tin(10, 0, 1)),
-            nest(2, &tin(900, 4000, 7)),
-            nest(3, &tin(90, 0, 0)),
-            nest(4, &tin(800, 0, 0)),
+            nest(1, &tin(10, 0, 1, 300)),
+            nest(2, &tin(900, 4000, 7, 12_000)),
+            nest(3, &tin(90, 0, 0, 0)),
+            nest(4, &tin(800, 0, 0, 150)),
         ],
     );
     let app = nest(4, &[tins]);
@@ -313,12 +425,15 @@ fn cake_counters_split_helios_from_the_streams() {
             control: ClassStats {
                 sent_bytes: 800,
                 backlog_bytes: 0,
-                drops: 0
+                drops: 0,
+                delay_us: 150,
             },
+            // The busiest stream tin's delay.
             stream: ClassStats {
                 sent_bytes: 1000,
                 backlog_bytes: 4000,
-                drops: 8
+                drops: 8,
+                delay_us: 12_000,
             },
         }
     );
@@ -367,7 +482,8 @@ fn htb_class_counters_come_from_its_stats() {
         ClassStats {
             sent_bytes: 1234,
             backlog_bytes: 4500,
-            drops: 12
+            drops: 12,
+            delay_us: 0,
         }
     );
 }
@@ -436,11 +552,13 @@ fn reports_each_matched_interface() {
             sent_bytes: 81234,
             backlog_bytes: 0,
             drops: 0,
+            delay_us: 0,
         },
         stream: ClassStats {
             sent_bytes: 912_345_678,
             backlog_bytes: 41000,
             drops: 1290,
+            delay_us: 0,
         },
     };
     let mut failures = Map::new();
@@ -496,7 +614,7 @@ fn the_set_command_takes_the_contracts_vectors() {
     )
     .expect("JSON");
     let cases = vectors["cases"].as_array().expect("cases");
-    assert!(cases.len() >= 22);
+    assert!(cases.len() >= 43);
     for case in cases {
         assert_eq!(case["command"], "helios-net-shaping-set-v1");
         let parsed = super::parse_set(&case["args"]);
@@ -509,6 +627,16 @@ fn the_set_command_takes_the_contracts_vectors() {
     );
     assert_eq!(
         super::parse_set(&json!({"rules": {"set": [{"match": "*", "rate_kbps": 3500}]}})),
-        Ok(Some(vec![rule("*", 3500)]))
+        Ok(Some(saved(&[rule("*", 3500)])))
+    );
+    assert_eq!(
+        super::parse_set(&json!({
+            "rules": {"set": [{"match": "wwan*", "rate_kbps": 500, "auto": true}]},
+            "delay_threshold_ms": 40,
+        })),
+        Ok(Some(Saved {
+            delay_threshold_ms: Some(40),
+            ..saved(&[automatic("wwan*", Some(500))])
+        }))
     );
 }

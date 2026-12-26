@@ -1323,7 +1323,7 @@ fn snapshot(active: u64) -> Value {
         "active_links": active, "total_links": 2, "total_window": 4000, "total_in_flight": 0,
         "negotiated_latency_ms": 2000,
         "links": [
-            {"ip": "10.0.1.2", "connected": true, "timed_out": false, "rtt_ms": 30, "nak_count": 0, "weak": false, "label": "x"},
+            {"ip": "10.0.1.2", "connected": true, "timed_out": false, "rtt_ms": 30, "rtt_min_ms": 25, "bitrate_bytes_per_sec": 250_000, "nak_count": 0, "weak": false, "label": "x"},
             {"ip": "10.0.2.2", "connected": active > 1, "timed_out": false, "rtt_ms": 60, "nak_count": 3, "weak": false},
         ],
     })
@@ -1612,6 +1612,36 @@ async fn an_srtla_output_runs_its_sender_first_and_follows_its_uplinks() {
     assert!(live.contains("active_links\": Number(2)"), "{live}");
     let up = harness.output_state("bond", "up").await;
     assert_eq!(up["uplinks"], json!(["10.0.1.2", "10.0.2.2"]));
+
+    // Each link's figures for automatic shaping (LLD 3, 11.11), by interface, with the stream's
+    // bitrate on each bonded one. The second link has no rtt_min_ms, so it's left out.
+    stats.send(snapshot(2)).expect("socket");
+    let figures = runtime.path().join("uplinks.json");
+    let uplinks = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let read = std::fs::read(&figures)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if let Some(read) = read
+                && read["stream_kbps"]["eth1"].is_u64()
+                && read["links"]["eth1"].is_object()
+            {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("uplinks.json");
+    assert_eq!(
+        uplinks["links"],
+        json!({"eth1": {"rtt_ms": 30.0, "rtt_min_ms": 25.0, "bitrate_kbps": 2000.0}})
+    );
+    assert_eq!(
+        uplinks["stream_kbps"]["eth1"],
+        uplinks["stream_kbps"]["wlan0"]
+    );
+    assert!(uplinks["at"].is_u64());
 
     // An uplink loses its address: the IP file is rewritten and the sender reloaded.
     addresses

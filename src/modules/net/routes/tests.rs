@@ -177,3 +177,93 @@ fn reads_the_net_settings_from_the_config() {
         source: std::net::Ipv4Addr::UNSPECIFIED,
     };
 }
+
+#[test]
+fn steering_runs_a_controller_per_automatic_uplink() {
+    use crate::modules::net::shaping::auto::{Link, Signal, Signals};
+    use crate::modules::net::shaping::kernel::ClassStats;
+    let automatic = shaping::Rule {
+        auto: true,
+        ..shaping::Rule::fixed("wwan*", 3000)
+    };
+    let rules = [automatic.clone(), shaping::Rule::fixed("eth0", 9000)];
+    let links = vec![(2, "eth0".to_owned()), (3, "wwan0".to_owned())];
+    let queue = |sent_bytes| {
+        BTreeMap::from([(
+            3,
+            Queue::Ours {
+                kind: Some(Kind::Cake),
+                rate_kbps: Some(3000),
+                control: ClassStats::default(),
+                stream: ClassStats {
+                    sent_bytes,
+                    delay_us: 2000,
+                    ..ClassStats::default()
+                },
+            },
+        )])
+    };
+    let mut signals = Signals::default();
+    signals.links.insert(
+        "wwan0".into(),
+        Link {
+            rtt_ms: 52.0,
+            rtt_min_ms: 50.0,
+            bitrate_kbps: 2900.0,
+        },
+    );
+    let mut steering = Steering::default();
+    let start = std::time::Instant::now();
+    let first = steering.step(&rules, 30, &links, &queue(0), &signals, start);
+    // Only the automatic uplink, at its start rate.
+    assert_eq!(first, BTreeMap::from([("wwan0".to_owned(), 3000)]));
+    // A second later: 3000 kbit/s sent of 3000, no delay beyond the board's own 2 ms. Fast start
+    // doubles it.
+    let second = steering.step(
+        &rules,
+        30,
+        &links,
+        &queue(375_000),
+        &signals,
+        start + Duration::from_secs(1),
+    );
+    assert_eq!(second["wwan0"], 6000);
+    assert_eq!(steering.targets(&rules)["wwan0"], 6000);
+    let mut status = BTreeMap::from([
+        ("wwan0".to_owned(), Applied::at_rate(6000)),
+        ("eth0".to_owned(), Applied::at_rate(9000)),
+    ]);
+    steering.annotate(&mut status);
+    let annotated = status["wwan0"].auto.clone().expect("automatic");
+    assert_eq!(
+        (annotated.signal, annotated.delay_ms, annotated.baseline_ms),
+        (Signal::Srtla, Some(0), Some(50))
+    );
+    assert!(status["eth0"].auto.is_none());
+    assert_eq!(steering.names(), BTreeSet::from(["wwan0".to_owned()]));
+    // A changed rule starts over.
+    let changed = [shaping::Rule {
+        max_kbps: Some(4000),
+        ..automatic
+    }];
+    assert!(steering.targets(&changed).is_empty());
+    let third = steering.step(
+        &changed,
+        30,
+        &links,
+        &queue(750_000),
+        &signals,
+        start + Duration::from_secs(2),
+    );
+    assert_eq!(third["wwan0"], 3000);
+    // No automatic rule left: no controllers.
+    let none = steering.step(
+        &rules[1..],
+        30,
+        &links,
+        &queue(750_000),
+        &signals,
+        start + Duration::from_secs(3),
+    );
+    assert!(none.is_empty() && steering.names().is_empty());
+}
