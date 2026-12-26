@@ -883,7 +883,11 @@ impl<'a> Streams<'a> {
             } else {
                 Vec::new()
             };
-            let target = cap::target(&status, &bond, entry.bitrate_kbps);
+            let audio_kbps = match entry.profile(&self.module.settings) {
+                Some(profile) if profile.audio == "none" => 0,
+                _ => cap::AUDIO_KBPS,
+            };
+            let target = cap::target(&status, &bond, entry.bitrate_kbps, audio_kbps);
             let (current, bitrate) = (entry.bitrate_cap, entry.bitrate_kbps);
             let entry = &mut self.entries[index];
             let Some(next) =

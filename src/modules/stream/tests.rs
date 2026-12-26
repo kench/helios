@@ -3466,7 +3466,8 @@ async fn a_bonded_streams_encoder_follows_its_uplinks_shaping() {
     .expect("reloaded");
     assert_eq!(
         std::fs::read_to_string(&range).expect("range"),
-        "1000000\n2550000\n"
+        "1000000\n2422000\n",
+        "85% of 3000, less 128 of AAC"
     );
     let Outcome::Ok(reported) = harness
         .command("status", json!({"stream_id": "pattern"}))
@@ -3474,7 +3475,7 @@ async fn a_bonded_streams_encoder_follows_its_uplinks_shaping() {
     else {
         panic!("status");
     };
-    assert_eq!(reported["bitrate_cap_kbps"], 2550);
+    assert_eq!(reported["bitrate_cap_kbps"], 2422);
     assert_eq!(reported["bitrate_cap_reason"], "shaping");
     assert_eq!(reported["bitrate_kbps"], 4000, "the stream's own bitrate");
 

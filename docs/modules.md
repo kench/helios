@@ -295,8 +295,9 @@ the board, where Helios's own traffic goes first.
   - **No signal:** no srtla link on the uplink for 10 s holds the start rate.
   - The rate changes in place (CAKE's rate, or HTB's classes), with no packets lost, and the
     status in `/run/helios-routes/shaping.json` has each uplink's applied rate.
-  - **The encoder follows:** a stream whose bonded uplinks are all shaped is capped at 85% of
-    their rates (the stream daemon reads `shaping_status`, by default that status file), and
+  - **The encoder follows:** a stream whose bonded uplinks are all shaped has its video capped at
+    85% of their rates, less its audio's 128 kbit/s (none for `audio = "none"`), and at least
+    100 kbit/s (the stream daemon reads `shaping_status`, by default that status file), and
     reports `bitrate_cap_kbps` with `bitrate_cap_reason = "shaping"`. The cap only lowers the
     stream's own bitrate. belacoder and ceracoder take a move of 5% or more on SIGHUP, at most
     once a second. ffmpeg restarts for it, so it moves down after 10 s at least 15% below, and
