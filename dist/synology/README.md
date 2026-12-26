@@ -1,8 +1,9 @@
 # Helios for Synology NAS
 
 A DSM 7.2 package (`.spk`) of the Helios agent for x86_64 Synology NAS (built for the DS220+ and
-DS1621+), with the modules a NAS runs: `ptz` (PTZ cameras on the LAN), `web` (the console) and
-`stream` (streams from cameras' RTMP, copied to SRT). It isn't signed by Synology; it runs as its
+DS1621+), with the modules a NAS runs: `ptz` (PTZ cameras on the LAN), `web` (the console), `stream`
+(streams from cameras' RTMP, copied to SRT) and `net`, read-only (its network interfaces and
+addresses, for the Control API; Wi-Fi commands are refused). It isn't signed by Synology; it runs as its
 own unprivileged user (`helios`), which DSM 7 allows for packages from other publishers.
 
 The Synology workflow (`.github/workflows/synology.yml`) builds it: Helios for x86_64 at glibc
@@ -97,8 +98,8 @@ sudo -u helios env SOFTHSM2_CONF=/var/packages/helios/etc/softhsm2.conf \
 
 ## Not on a NAS
 
-- The boards' host modules (net, Wi-Fi, firewall, routes, power): DSM manages the NAS, and the
-  package has no root. Reboot and power-off from the Control API don't apply.
+- The boards' host services (Wi-Fi, firewall, routes, power): DSM manages the NAS, and the
+  package has no root. The net module only reports (`modules.net.read_only`). Reboot and power-off from the Control API don't apply.
 - `helios-<name>.local`: DSM runs its own mDNS; open the console at the NAS's address.
 - Hardware encoding: use profiles with `video = "copy"`.
 - The console's files aren't bundled yet, so the console reports them missing.

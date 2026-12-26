@@ -61,6 +61,10 @@ pub struct NetSettings {
     /// Check each source-routed uplink's public IPv4 address with the bootstrap API's egress
     /// echo (LLD 3, section 3), when Helios has a bootstrap service.
     pub(crate) public_address_check: bool,
+    /// Report only: refuse the commands that change the device's network (`wifi.set`,
+    /// `wifi.remove`), for a device whose network something else manages, such as a Synology
+    /// NAS (DSM). `wifi.list` still answers.
+    pub(crate) read_only: bool,
 }
 
 impl Default for NetSettings {
@@ -69,6 +73,7 @@ impl Default for NetSettings {
             enabled: true,
             exclude: vec!["veth*".into()],
             public_address_check: true,
+            read_only: false,
         }
     }
 }
@@ -346,7 +351,19 @@ impl NetModule {
     /// Answers a command. `true` if the Wi-Fi networks changed, so the shadow is reported again.
     async fn command(&self, mut pending: PendingCommand, reporter: &Reporter) -> bool {
         let args = std::mem::take(&mut pending.command.args);
-        let (outcome, changed) = match pending.command.name.as_str() {
+        let name = std::mem::take(&mut pending.command.name);
+        if self.settings.read_only && matches!(name.as_str(), "wifi.set" | "wifi.remove") {
+            // The Control API passes UNKNOWN_COMMAND on as `unsupported`.
+            pending.respond(Outcome::error(
+                codes::UNKNOWN_COMMAND,
+                format!(
+                    "net.{name}: this device's network is read-only here \
+                     (modules.net.read_only): the system manages it"
+                ),
+            ));
+            return false;
+        }
+        let (outcome, changed) = match name.as_str() {
             "wifi.set" => self.wifi_set(args, reporter).await,
             "wifi.remove" => self.wifi_remove(&args),
             "wifi.list" => (self.wifi_list(), false),

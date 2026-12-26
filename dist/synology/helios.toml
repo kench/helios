@@ -40,6 +40,13 @@ helios_shadow_interval_s = 60
 [clock]
 warn_offset_s = 60
 
+[modules.net]
+# The NAS's network interfaces (link, addresses, default routes) in the net shadow, for the
+# Control API and heliosctl. Read-only: DSM manages the network, so Wi-Fi commands are refused.
+enabled = true
+read_only = true
+exclude = ["veth*", "docker*"]
+
 [modules.ptz]
 # PTZ cameras on the LAN over VISCA over IP: presets and home, added through the Control API.
 enabled = true
