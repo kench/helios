@@ -243,6 +243,7 @@ printf '[modules.net]\nexclude = []\n[[modules.net.shaping]]\nmatch = "d*"\nrate
 echo "slower:"
 "$0" --config "$2" net routes --once --sysfs "$1" --queue "$QUEUE"
 echo "rate: $( (tc qdisc show dev d0 root; tc class show dev d0) | tr '\n' ' ')"
+echo "filter: $(tc filter show dev d0 | tr '\n' ' ')"
 echo "foreign: $(tc qdisc show dev d1 root | grep -o "^qdisc fq_codel 1:")"
 "$0" --config "$2" net routes --remove
 echo "removed: $(tc qdisc show dev d0 | grep -c 4845: || true)"
@@ -309,6 +310,15 @@ fn check_shaping(queue: &str, stdout: &str) {
         .find(|line| line.starts_with("rate: "))
         .unwrap();
     assert!(rate.contains("2Mbit"), "{stdout}");
+    if queue == "htb" {
+        let filter = lines
+            .iter()
+            .find(|line| line.starts_with("filter: "))
+            .unwrap();
+        for part in ["u32", "flowid 4845:4", "mark 0x4 0xff"] {
+            assert!(filter.contains(part), "{part}: {stdout}");
+        }
+    }
     assert!(
         lines.contains(&"foreign: qdisc fq_codel 1:"),
         "left alone: {stdout}"
