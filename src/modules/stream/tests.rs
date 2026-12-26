@@ -2580,9 +2580,10 @@ async fn an_srtla_destination_runs_its_own_sender() {
         "{status}"
     );
     // Its sender's links are figures for automatic shaping (LLD 3, 11.11) too, though no
-    // configured output is srtla.
+    // configured output is srtla. This fake sender sends no statistics, so the file comes with
+    // the next stats tick (stats_interval_s, 30 s; the clock is paused).
     let figures = runtime.path().join("uplinks.json");
-    let uplinks = tokio::time::timeout(Duration::from_secs(30), async {
+    let uplinks = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             if let Some(read) = std::fs::read(&figures)
                 .ok()
