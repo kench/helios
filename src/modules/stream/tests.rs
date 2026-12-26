@@ -3382,3 +3382,103 @@ async fn stream_update_takes_an_rtmp_key_and_a_test_patterns_defaults() {
     );
     harness.stop().await;
 }
+
+#[tokio::test]
+async fn a_bonded_streams_encoder_follows_its_uplinks_shaping() {
+    let runtime = tempfile::tempdir().expect("runtime directory");
+    let status = runtime.path().join("shaping.json");
+    let config = SRTLA
+        .replace("RUNTIME", &runtime.path().display().to_string())
+        .replace(
+            "srtla_send = \"/opt/srtla_send\"\n",
+            &format!(
+                "srtla_send = \"/opt/srtla_send\"\nbelacoder = \"/opt/belacoder\"\n\
+                 shaping_status = \"{}\"\n",
+                status.display()
+            ),
+        )
+        .replace(
+            "[profiles.test]\nvideo = \"libx264\"\naudio = \"aac\"\n",
+            "[profiles.test]\nvideo = \"hevc_rkmpp\"\nencoder = \"belacoder\"\n\
+             bitrate_mode = \"adaptive\"\nbitrate_kbps = 4000\nmin_bitrate_kbps = 1000\n\
+             max_bitrate_kbps = 8000\naudio = \"aac\"\n",
+        );
+    let mut harness = harness_with(
+        &config,
+        None,
+        false,
+        Arc::new(|| {
+            Ok(vec![
+                address("eth1", [10, 0, 1, 2]),
+                address("wlan0", [10, 0, 2, 2]),
+            ])
+        }),
+    );
+    harness
+        .usb
+        .set_for_test(UsbSnapshot::from([ethernet_adapter()]));
+    harness.next_start().await;
+    let stats = control_socket(runtime.path().join("srtla/bond.sock")).await;
+    stats.send(snapshot(2)).expect("socket");
+    let job = harness.next_start().await;
+    assert_eq!(job.spec.program, std::path::PathBuf::from("/opt/belacoder"));
+    let range = runtime.path().join("encoders/pattern.bitrate");
+    assert_eq!(
+        std::fs::read_to_string(&range).expect("range"),
+        "1000000\n4000000\n"
+    );
+    job.send(JobEvent::Stderr(
+        "SRT connected to 127.0.0.1:6000. Negotiated latency: 2000 ms".into(),
+    ));
+    harness.state_of("pattern", "live").await;
+
+    // Both bonded uplinks shaped, at 2000 and 1000 kbit/s: the encoder's top is 85% of 3000.
+    std::fs::write(
+        &status,
+        r#"{"eth1": {"state": "applied", "rate_kbps": 2000}, "wlan0": {"state": "applied", "rate_kbps": 1000}}"#,
+    )
+    .expect("status");
+    stats.send(snapshot(2)).expect("socket");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while job.reloads.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("reloaded");
+    assert_eq!(
+        std::fs::read_to_string(&range).expect("range"),
+        "1000000\n2550000\n"
+    );
+    let Outcome::Ok(reported) = harness
+        .command("status", json!({"stream_id": "pattern"}))
+        .await
+    else {
+        panic!("status");
+    };
+    assert_eq!(reported["bitrate_cap_kbps"], 2550);
+    assert_eq!(reported["bitrate_cap_reason"], "shaping");
+    assert_eq!(reported["bitrate_kbps"], 4000, "the stream's own bitrate");
+
+    // One uplink no longer shaped: its capacity is unknown, so no cap.
+    std::fs::write(
+        &status,
+        r#"{"eth1": {"state": "applied", "rate_kbps": 2000}, "wlan0": {"state": "failed", "error": "EPERM"}}"#,
+    )
+    .expect("status");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    stats.send(snapshot(2)).expect("socket");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while job.reloads.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("reloaded again");
+    assert_eq!(
+        std::fs::read_to_string(&range).expect("range"),
+        "1000000\n4000000\n"
+    );
+    assert!(!job.stopped.load(Ordering::SeqCst));
+    harness.cancel.cancel();
+}

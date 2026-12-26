@@ -161,6 +161,7 @@ control_socket = "/run/helios-stream/control.sock"  # the daemon's; Helios conne
 state_dir = "/var/lib/helios-stream"  # the daemon saves the streams' overrides here
 client_user = "helios"             # who may use the control socket (besides root)
 runtime_dir = "/run/helios-stream" # senders' IP files and control sockets go in <runtime_dir>/srtla
+# shaping_status = "/run/helios-routes/shaping.json" # each shaped uplink's rate, for the encoder cap
 srtla_port_base = 6000             # srtla outputs get local ports from here, in name order,
                                    # then each stream one for an srtla:// destination
 # srtla_uplinks = ["net:ethernet", "net:wifi", "usb:ethernet", "usb:cellular", "usb:wifi"]

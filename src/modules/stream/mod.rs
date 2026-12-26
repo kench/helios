@@ -17,6 +17,7 @@
 //! [`update`]) and `stream.status`. `start`, `stop` and `update` answer `{"status": ...}`.
 
 mod addrs;
+mod cap;
 mod client;
 pub(crate) mod control;
 pub mod daemon;
@@ -321,6 +322,10 @@ struct Entry {
     bitrate_override: Option<u32>,
     /// An adaptive RTMP stream's ceiling from its camera's bitrate, once known.
     source_ceiling: Option<u32>,
+    /// A cap below `bitrate_kbps` from the bonded uplinks' shaping rates ([`cap`]), and when it
+    /// moves.
+    bitrate_cap: Option<u32>,
+    cap_follow: cap::Follow,
     /// The camera's video bitrate (smoothed), for the shadow.
     source_kbps: Option<u32>,
     state: State,
@@ -345,6 +350,12 @@ struct Entry {
 }
 
 impl Entry {
+    /// The bitrate the encoder is given: the stream's, or its cap when lower.
+    fn encoder_kbps(&self) -> u32 {
+        self.bitrate_cap
+            .map_or(self.bitrate_kbps, |cap| cap.min(self.bitrate_kbps))
+    }
+
     /// Whether the stream should record: `stream.update`'s `record`, else `helios.toml`'s.
     fn record(&self) -> bool {
         self.record_override.unwrap_or(self.configured.record)
@@ -451,6 +462,8 @@ impl Entry {
             "bitrate_override_kbps": self.bitrate_override,
             "source_kbps": self.source_kbps,
             "bitrate_ceiling_kbps": self.source_ceiling,
+            "bitrate_cap_kbps": self.bitrate_cap,
+            "bitrate_cap_reason": self.bitrate_cap.map(|_| "shaping"),
             "encoder": self.encoder(),
             "output": self.config.output,
             "destination": self.destination_url(settings),
@@ -521,6 +534,8 @@ impl<'a> Streams<'a> {
                     .map_or(0, |profile| profile.bitrate_kbps),
                 bitrate_override: None,
                 source_ceiling: None,
+                bitrate_cap: None,
+                cap_follow: cap::Follow::default(),
                 source_kbps: None,
                 config: config.clone(),
                 state: State::Stopped,
@@ -847,6 +862,52 @@ impl<'a> Streams<'a> {
         }
     }
 
+    /// Each running srtla stream's cap from its bond's shaping rates ([`cap`]), read from
+    /// `helios net routes`' status: a reloading encoder takes it at once, ffmpeg slowly, as it
+    /// restarts. A stopped stream's cap goes.
+    fn follow_shaping(&mut self, now: Instant) {
+        let status: Map<String, Value> = std::fs::read(&self.module.settings.shaping_status)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            if !entry.desired_live {
+                let entry = &mut self.entries[index];
+                entry.bitrate_cap = None;
+                entry.cap_follow = cap::Follow::default();
+                continue;
+            }
+            let Some(running) = entry.job.as_ref() else {
+                continue;
+            };
+            let reloads = running.backend.reloads();
+            let bond = if self.senders.port(&entry.config.output).is_some() {
+                self.senders.bonded_interfaces(&entry.config.output)
+            } else {
+                Vec::new()
+            };
+            let target = cap::target(&status, &bond, entry.bitrate_kbps);
+            let (current, bitrate) = (entry.bitrate_cap, entry.bitrate_kbps);
+            let entry = &mut self.entries[index];
+            let Some(next) =
+                entry
+                    .cap_follow
+                    .decide(current, target, bitrate, reloads, now.into_std())
+            else {
+                continue;
+            };
+            entry.bitrate_cap = next;
+            tracing::info!(
+                stream = %entry.id, cap_kbps = ?next, bitrate_kbps = bitrate,
+                "the encoder's bitrate follows the uplinks' shaping"
+            );
+            if !self.reload_bitrate(index) {
+                self.stop_job(index);
+            }
+        }
+    }
+
     /// Adaptive RTMP streams' ceilings, from their cameras' bitrates: a change of more than 10%
     /// reaches a running encoder as a new range (SIGHUP), so the ceiling doesn't chase noise.
     fn follow_sources(&mut self) {
@@ -997,10 +1058,12 @@ impl<'a> Streams<'a> {
                 Some((job, snapshot)) = self.sender_stats.recv() => {
                     self.senders.stats(job, snapshot, Instant::now());
                     self.write_uplinks();
+                    self.follow_shaping(Instant::now());
                 }
                 _ = stats.tick() => {
                     self.stats(&ctx);
                     self.write_uplinks();
+                    self.follow_shaping(Instant::now());
                 }
                 () = tokio::time::sleep_until(wake) => {}
             }
@@ -1203,7 +1266,7 @@ impl<'a> Streams<'a> {
             (Source::Rtmp { .. }, _, Some(url)) => encoder::Input::Rtmp(url),
             _ => return,
         };
-        let range = encoder::Range::new(&profile, entry.bitrate_kbps, entry.source_ceiling);
+        let range = encoder::Range::new(&profile, entry.encoder_kbps(), entry.source_ceiling);
         let plan = encoder::plan(settings, &entry.id, &profile, target, input, range);
         let backend = profile.encoder;
         if let Err(error) = write_files(&plan.files) {
@@ -1494,7 +1557,7 @@ impl<'a> Streams<'a> {
         if !running.backend.reloads() {
             return false;
         }
-        let range = encoder::Range::new(&profile, entry.bitrate_kbps, entry.source_ceiling);
+        let range = encoder::Range::new(&profile, entry.encoder_kbps(), entry.source_ceiling);
         let file = encoder::range_file(
             settings,
             running.backend,

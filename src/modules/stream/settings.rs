@@ -39,6 +39,9 @@ pub struct StreamSettings {
     /// Where senders' IP files and control sockets go (`<runtime_dir>/srtla/`): the daemon's
     /// `RuntimeDirectory`, and where the upgrade's `restart-pending` file appears.
     pub(crate) runtime_dir: PathBuf,
+    /// `helios net routes`' status, with each shaped uplink's applied rate: an srtla stream's
+    /// encoder is capped at 85% of its bond's (LLD 3, section 11.11.7). Missing: no cap.
+    pub(crate) shaping_status: PathBuf,
     /// The first local UDP port for senders: outputs get consecutive ports in name order, then
     /// each stream one for an SRTLA destination set by `stream.update`, in name order.
     pub(crate) srtla_port_base: u16,
@@ -106,6 +109,7 @@ impl Default for StreamSettings {
             state_dir: "/var/lib/helios-stream".into(),
             client_user: "helios".into(),
             runtime_dir: "/run/helios-stream".into(),
+            shaping_status: "/run/helios-routes/shaping.json".into(),
             srtla_port_base: 6000,
             srtla_uplinks: vec![
                 "net:ethernet".into(),
