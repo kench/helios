@@ -66,6 +66,10 @@ pub struct NetSettings {
     /// `[[modules.net.shaping]]`: uplink shaping's rules (LLD 3, section 11), in order, until
     /// the Control API sets its own.
     pub(crate) shaping: Vec<shaping::Rule>,
+    /// Report only: refuse the commands that change the device's network (`wifi.set`,
+    /// `wifi.remove`, `shaping.set`), for a device whose network something else manages, such as a Synology
+    /// NAS (DSM). `wifi.list` still answers.
+    pub(crate) read_only: bool,
 }
 
 impl Default for NetSettings {
@@ -75,6 +79,7 @@ impl Default for NetSettings {
             exclude: vec!["veth*".into()],
             public_address_check: true,
             shaping: Vec::new(),
+            read_only: false,
         }
     }
 }
@@ -385,7 +390,21 @@ impl NetModule {
     /// Answers a command. `true` if the Wi-Fi networks changed, so the shadow is reported again.
     async fn command(&self, mut pending: PendingCommand, reporter: &Reporter) -> bool {
         let args = std::mem::take(&mut pending.command.args);
-        let (outcome, changed) = match pending.command.name.as_str() {
+        let name = std::mem::take(&mut pending.command.name);
+        if self.settings.read_only
+            && matches!(name.as_str(), "wifi.set" | "wifi.remove" | "shaping.set")
+        {
+            // The Control API passes UNKNOWN_COMMAND on as `unsupported`.
+            pending.respond(Outcome::error(
+                codes::UNKNOWN_COMMAND,
+                format!(
+                    "net.{name}: this device's network is read-only here \
+                     (modules.net.read_only): the system manages it"
+                ),
+            ));
+            return false;
+        }
+        let (outcome, changed) = match name.as_str() {
             "wifi.set" => self.wifi_set(args, reporter).await,
             "wifi.remove" => self.wifi_remove(&args),
             "wifi.list" => (self.wifi_list(), false),

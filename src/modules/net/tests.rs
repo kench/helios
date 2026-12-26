@@ -484,10 +484,15 @@ fn settings_check_patterns() {
             enabled: true,
             exclude: vec![bad.into()],
             public_address_check: true,
+            read_only: false,
+            shaping: Vec::new(),
         };
         assert!(settings.check().is_err(), "{bad:?}");
     }
     assert!(toml::from_str::<NetSettings>("interfaces = []").is_err());
+    let read_only: NetSettings = toml::from_str("read_only = true").unwrap();
+    assert!(read_only.check().unwrap().unwrap().read_only);
+    assert!(!NetSettings::default().read_only);
 }
 
 fn snapshot(interfaces: Value, truncated: bool) -> super::snapshot::Snapshot {
@@ -930,6 +935,47 @@ async fn refuses_wifi_without_an_adapter() {
     // The module keeps going once nothing can send it commands.
     drop(commands);
     tokio::time::sleep(Duration::from_millis(50)).await;
+    cancel.cancel();
+    assert_eq!(running.await.unwrap(), Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_only_refuses_wifi_changes_but_still_reports() {
+    let sysfs = board_sysfs();
+    let wifi_dir = tempfile::tempdir().unwrap();
+    let (kernel, _changes) = FakeKernel::new(board_tables());
+    let (mut ctx, mut reports, _requests) = context(sysfs.path());
+    let (commands, receiver) = mpsc::channel(4);
+    ctx.commands = receiver;
+    let cancel = ctx.cancel.clone();
+    let settings: NetSettings = toml::from_str("read_only = true").unwrap();
+    let module = NetModule::with_kernel(settings, kernel, wifi_dir.path());
+    let running = tokio::spawn(async move { module.run(ctx).await });
+    let first = next_report(&mut reports).await;
+    assert!(first["interfaces"]["enP4p65s0"].is_object(), "{first}");
+
+    let set = ask(
+        &commands,
+        "wifi.set",
+        json!({"ssid": "Cafe", "passphrase": "correct horse battery"}),
+    )
+    .await;
+    assert_eq!(error_code(&set), "UNKNOWN_COMMAND");
+    let removed = ask(&commands, "wifi.remove", json!({"ssid": "Cafe"})).await;
+    assert_eq!(error_code(&removed), "UNKNOWN_COMMAND");
+    let shaped = ask(
+        &commands,
+        "shaping.set",
+        json!({"rules": {"set": [{"match": "*", "rate_kbps": 3000}]}}),
+    )
+    .await;
+    assert_eq!(error_code(&shaped), "UNKNOWN_COMMAND");
+    let listed = ask(&commands, "wifi.list", json!({})).await;
+    assert_eq!(listed, crate::router::Outcome::Ok(json!({"networks": []})));
+    assert!(
+        std::fs::read_dir(wifi_dir.path()).unwrap().next().is_none(),
+        "nothing written"
+    );
     cancel.cancel();
     assert_eq!(running.await.unwrap(), Ok(()));
 }
