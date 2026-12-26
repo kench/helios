@@ -315,7 +315,7 @@ fn check_shaping(queue: &str, stdout: &str) {
             .iter()
             .find(|line| line.starts_with("filter: "))
             .unwrap();
-        for part in ["u32", "flowid 4845:4", "mark 0x4 0xff"] {
+        for part in ["u32", "flowid 4845:4", "mark 0x0004 0x00ff"] {
             assert!(filter.contains(part), "{part}: {stdout}");
         }
     }
