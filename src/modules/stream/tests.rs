@@ -2579,6 +2579,23 @@ async fn an_srtla_destination_runs_its_own_sender() {
             .is_some_and(|e| e.contains("waiting for output stream:pattern")),
         "{status}"
     );
+    // Its sender's links are figures for automatic shaping (LLD 3, 11.11) too, though no
+    // configured output is srtla.
+    let figures = runtime.path().join("uplinks.json");
+    let uplinks = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(read) = std::fs::read(&figures)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("uplinks.json");
+    assert!(uplinks["links"].is_object(), "{uplinks}");
 
     // The configured destination, written out in full, is no override: the sender goes.
     update(

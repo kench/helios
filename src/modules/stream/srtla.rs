@@ -164,6 +164,11 @@ impl Senders {
         }
     }
 
+    /// Whether there's no sender: no configured `srtla` output and no stream's own.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.senders.is_empty()
+    }
+
     /// The local port ffmpeg sends to for `output`, if it's an `srtla` output.
     pub(crate) fn port(&self, output: &str) -> Option<u16> {
         self.senders.get(output).map(|sender| sender.port)
