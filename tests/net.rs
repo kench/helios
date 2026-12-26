@@ -219,3 +219,113 @@ fn the_routes_service_follows_changes_and_cleans_up() {
         "removed at SIGTERM: {stdout}"
     );
 }
+
+/// Uplink shaping against a real kernel (LLD 3, section 11): `helios net routes` puts its queue
+/// on an uplink a rule matches, reads it back (so a second run changes nothing), changes its rate,
+/// leaves someone else's root qdisc alone, and takes its own off when told to. Changing qdiscs
+/// needs `CAP_NET_ADMIN` in the namespace; where unprivileged user namespaces aren't allowed, CI
+/// runs this as root (`HELIOS_TEST_SUDO=1`, the "Network namespace" job).
+const SHAPING: &str = r#"
+set -e
+QUEUE=$3
+for i in 0 1; do ip link add d$i type dummy; ip link set d$i up; mkdir -p "$1/class/net/d$i/device"; done
+ip addr add 192.0.2.2/24 dev d0; ip addr add 198.51.100.2/24 dev d1
+ip route add default via 192.0.2.1 dev d0 metric 100
+tc qdisc add dev d1 root handle 1: fq_codel
+printf '[modules.net]\nexclude = []\n[[modules.net.shaping]]\nmatch = "d*"\nrate_kbps = 5000\n' >"$2"
+"$0" --config "$2" net routes --once --sysfs "$1" --queue "$QUEUE"
+echo "qdisc: $(tc qdisc show dev d0 root | grep -o "^qdisc [a-z_]* 4845:")"
+tc -s qdisc show dev d0
+ping -c 3 -i 0.2 -W 1 192.0.2.1 >/dev/null 2>&1 || true
+echo "again:"
+"$0" --config "$2" net routes --once --sysfs "$1" --queue "$QUEUE"
+printf '[modules.net]\nexclude = []\n[[modules.net.shaping]]\nmatch = "d*"\nrate_kbps = 2000\n' >"$2"
+echo "slower:"
+"$0" --config "$2" net routes --once --sysfs "$1" --queue "$QUEUE"
+echo "rate: $( (tc qdisc show dev d0 root; tc class show dev d0) | tr '\n' ' ')"
+echo "foreign: $(tc qdisc show dev d1 root | grep -o "^qdisc fq_codel 1:")"
+"$0" --config "$2" net routes --remove
+echo "removed: $(tc qdisc show dev d0 | grep -c 4845: || true)"
+"#;
+
+/// How to run `sh -c` with `CAP_NET_ADMIN` in a new network namespace, if there's a way.
+fn privileged_namespace() -> Option<Vec<&'static str>> {
+    if std::env::var_os("HELIOS_TEST_SUDO").is_some() {
+        return Some(vec!["sudo", "-n", "unshare", "-n"]);
+    }
+    namespaces_allowed().then(|| vec!["unshare", "-rn"])
+}
+
+fn shape(queue: &str) -> Option<String> {
+    let Some(prefix) = privileged_namespace() else {
+        eprintln!("skipped: no user namespaces (unshare -rn) and HELIOS_TEST_SUDO isn't set");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(prefix[0])
+        .args(&prefix[1..])
+        .args(["sh", "-c", SHAPING, env!("CARGO_BIN_EXE_helios")])
+        .arg(dir.path().join("sys"))
+        .arg(dir.path().join("helios.toml"))
+        .arg(queue)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        && stdout.contains(&format!("no sch_{queue} in the kernel"))
+        && std::env::var_os("HELIOS_TEST_SUDO").is_none()
+    {
+        eprintln!("skipped: this kernel has no sch_{queue}");
+        return None;
+    }
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    Some(stdout)
+}
+
+fn check_shaping(queue: &str, stdout: &str) {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let after = |marker: &str| {
+        let start = lines.iter().position(|line| *line == marker).unwrap_or(0);
+        lines[start..].to_vec()
+    };
+    assert!(lines.contains(&"d0 applied"), "{stdout}");
+    assert!(
+        lines.contains(&"d1 foreign_qdisc: fq_codel is already the root qdisc"),
+        "{stdout}"
+    );
+    assert!(lines.contains(&"1 queue changes"), "{stdout}");
+    assert!(
+        lines.contains(&format!("qdisc: qdisc {queue} 4845:").as_str()),
+        "{stdout}"
+    );
+    assert!(
+        after("again:").contains(&"0 queue changes"),
+        "read back as set: {stdout}"
+    );
+    assert!(after("slower:").contains(&"1 queue changes"), "{stdout}");
+    let rate = lines
+        .iter()
+        .find(|line| line.starts_with("rate: "))
+        .unwrap();
+    assert!(rate.contains("2Mbit"), "{stdout}");
+    assert!(
+        lines.contains(&"foreign: qdisc fq_codel 1:"),
+        "left alone: {stdout}"
+    );
+    assert!(lines.contains(&"removed: 0"), "{stdout}");
+}
+
+#[test]
+fn shapes_uplinks_with_cake_in_a_network_namespace() {
+    if let Some(stdout) = shape("cake") {
+        check_shaping("cake", &stdout);
+    }
+}
+
+#[test]
+fn shapes_uplinks_with_htb_in_a_network_namespace() {
+    if let Some(stdout) = shape("htb") {
+        check_shaping("htb", &stdout);
+    }
+}

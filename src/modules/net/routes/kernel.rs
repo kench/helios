@@ -22,9 +22,10 @@ const RTM_GETROUTE: u16 = 26;
 const RTM_NEWRULE: u16 = 32;
 const RTM_DELRULE: u16 = 33;
 const RTM_GETRULE: u16 = 34;
-const NLM_F_ACK: u16 = 0x4;
-const NLM_F_REPLACE: u16 = 0x100;
-const NLM_F_CREATE: u16 = 0x400;
+pub(crate) const NLM_F_ACK: u16 = 0x4;
+pub(crate) const NLM_F_REPLACE: u16 = 0x100;
+pub(crate) const NLM_F_EXCL: u16 = 0x200;
+pub(crate) const NLM_F_CREATE: u16 = 0x400;
 const AF_INET: u8 = 2;
 /// `struct rtmsg` and `struct fib_rule_hdr`: both 12 bytes.
 const HEADER_LEN: usize = 12;
@@ -111,7 +112,7 @@ fn socket() -> io::Result<std::os::fd::OwnedFd> {
 }
 
 /// Sends one request and waits for its acknowledgement.
-fn request(kind: u16, flags: u16, body: &[u8]) -> io::Result<()> {
+pub(crate) fn request(kind: u16, flags: u16, body: &[u8]) -> io::Result<()> {
     let socket = socket()?;
     rustix::net::sendto(
         &socket,
@@ -131,12 +132,17 @@ fn request(kind: u16, flags: u16, body: &[u8]) -> io::Result<()> {
 
 /// A dump of IPv4 rules or routes.
 fn dump(kind: u16) -> io::Result<Vec<Vec<u8>>> {
-    let socket = socket()?;
     let mut header = vec![0u8; HEADER_LEN];
     header[0] = AF_INET;
+    dump_with(kind, &header)
+}
+
+/// A dump of `kind`, the request's body `header`. Needs no capability.
+pub(crate) fn dump_with(kind: u16, header: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let socket = socket()?;
     rustix::net::sendto(
         &socket,
-        &message(kind, NLM_F_REQUEST | NLM_F_DUMP, &header),
+        &message(kind, NLM_F_REQUEST | NLM_F_DUMP, header),
         SendFlags::empty(),
         &SocketAddrNetlink::new(0, 0),
     )?;
@@ -184,7 +190,7 @@ pub(crate) fn message(kind: u16, flags: u16, body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
+pub(crate) fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
     let len = 4 + value.len();
     out.extend_from_slice(&u16::try_from(len).unwrap_or(u16::MAX).to_ne_bytes());
     out.extend_from_slice(&kind.to_ne_bytes());

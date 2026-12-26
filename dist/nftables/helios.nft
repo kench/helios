@@ -12,6 +12,11 @@
 #   same Wi-Fi, router or hotspot get private addresses, and link-local covers a direct cable.
 #   Nothing reaches it through an uplink's public address. The port must match
 #   [modules.web] listen.
+# - Uplink shaping (LLD 3, section 11): everything the helios user sends (MQTT to AWS IoT, its
+#   HTTPS calls) is marked 4 in the mark's low byte, which puts it in the priority class of the
+#   queue `helios net routes` keeps on each shaped uplink (CAKE's Voice tin, or HTB's class 4:).
+#   The streams run as helios-stream, so they're unmarked. The user must exist when this loads
+#   (the package creates it first).
 #
 # The counters show what was dropped: nft list counters table inet helios
 
@@ -36,6 +41,11 @@ table inet helios {
         type ipv6_addr
         flags interval
         elements = { fc00::/7, fe80::/10 }
+    }
+
+    chain output {
+        type filter hook output priority mangle; policy accept;
+        meta skuid "helios" meta mark set meta mark & 0xffffff00 | 0x00000004
     }
 
     chain input {

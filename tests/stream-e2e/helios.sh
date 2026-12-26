@@ -89,8 +89,10 @@ echo "== nginx from dist/rtmp/nginx.conf: RTMP :1935, statistics on 127.0.0.1:19
 
 # The shipped firewall rules, loaded twice (they replace themselves), then probed from a second
 # namespace standing for other hosts: a camera on a private network, and one outside.
-nft -f "$TOP/dist/nftables/helios.nft"
-nft -f "$TOP/dist/nftables/helios.nft"
+# The namespace has no helios user, so its mark rule names root instead.
+sed 's/meta skuid "helios"/meta skuid 0/' "$TOP/dist/nftables/helios.nft" >"$RUN/helios.nft"
+nft -f "$RUN/helios.nft"
+nft -f "$RUN/helios.nft"
 unshare --net sleep 600 &
 OTHER=$!
 PIDS+=("$OTHER")

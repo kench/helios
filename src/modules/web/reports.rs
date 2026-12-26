@@ -48,6 +48,8 @@ pub(crate) enum Read {
     ListWifi,
     /// `GET /v1/control/devices/{id}/cameras`
     ListCameras,
+    /// `GET /v1/control/devices/{id}/shaping`
+    GetShaping,
 }
 
 /// A read that can't be answered: the HTTP status and the modeled error's name.
@@ -79,6 +81,7 @@ pub(crate) fn answer(reports: Reports<'_>, read: &Read) -> Result<Value, Refusal
         Read::GetLocation => location(reports.gps),
         Read::ListWifi => wifi(reports.net),
         Read::ListCameras => cameras(reports.ptz),
+        Read::GetShaping => shaping(reports.net),
     }
 }
 
@@ -498,7 +501,81 @@ fn uplink(
             public_check(name, p, addresses, public_addresses),
         );
     }
+    put_value(
+        &mut out,
+        "shaping",
+        at(i, &["shaping"]).and_then(uplink_shaping),
+    );
     Value::Object(out)
+}
+
+/// An uplink's queue as the API shows it, if its rate and state are ones the API knows.
+fn uplink_shaping(s: &Value) -> Option<Value> {
+    let rate = whole(s, &["rate_kbps"]).filter(|r| (100..=1_000_000).contains(r))?;
+    let state =
+        string(s, &["state"]).filter(|s| matches!(*s, "applied" | "foreign_qdisc" | "failed"))?;
+    let mut out = Map::new();
+    out.insert("rateKbps".into(), json!(rate));
+    out.insert("state".into(), json!(state));
+    put_str(
+        &mut out,
+        "queue",
+        string(s, &["queue"]).filter(|q| matches!(*q, "cake" | "htb")),
+    );
+    for class in ["control", "stream"] {
+        put_value(&mut out, class, at(s, &[class]).and_then(class_stats));
+    }
+    put_str(&mut out, "error", string(s, &["error"]));
+    Some(Value::Object(out))
+}
+
+/// One shaping class's counters, if all three are there.
+fn class_stats(c: &Value) -> Option<Value> {
+    let count = |key: &str| whole(c, &[key]).filter(|n| *n >= 0);
+    Some(json!({
+        "sentBytes": count("sent_bytes")?,
+        "backlogBytes": count("backlog_bytes")?,
+        "drops": count("drops")?,
+    }))
+}
+
+// --- Uplink shaping --------------------------------------------------------------------------
+
+/// The uplink shaping rules that apply, and where they come from; rules that don't fit the
+/// contract are left out.
+fn shaping(net: Option<&Value>) -> Result<Value, Refusal> {
+    let Some(report) = net
+        .and_then(|n| at(n, &["shaping"]))
+        .filter(|s| s.is_object())
+    else {
+        return Err(unavailable(
+            "The device doesn't report uplink shaping (no net module, or its Helios predates shaping).",
+        ));
+    };
+    let rules: Vec<Value> = list(report, &["rules"])
+        .into_iter()
+        .filter_map(shaping_rule)
+        .collect();
+    let source = string(report, &["source"])
+        .filter(|s| matches!(*s, "config" | "control"))
+        .unwrap_or("config");
+    Ok(json!({ "rules": rules, "source": source }))
+}
+
+/// One rule as the API shows it, if its match and rate fit the contract.
+pub(crate) fn shaping_rule(rule: &Value) -> Option<Value> {
+    let pattern = string(rule, &["match"])?;
+    let rate = whole(rule, &["rate_kbps"]).filter(|r| (100..=1_000_000).contains(r))?;
+    let (name, star) = match pattern.strip_suffix('*') {
+        Some(prefix) => (prefix, true),
+        None => (pattern, false),
+    };
+    let fits = (star || !name.is_empty())
+        && pattern.len() <= 15
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    fits.then(|| json!({ "match": pattern, "rateKbps": rate }))
 }
 
 fn public_check(

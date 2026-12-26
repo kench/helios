@@ -4,6 +4,12 @@
 # socket bound to each address leaves through that interface. It follows address and route
 # changes, never writes the main table (its routes are "proto helios"), and removes everything it
 # added when it stops. Runs as helios with only CAP_NET_ADMIN.
+#
+# It also keeps uplink shaping (LLD 3, section 11): Helios's queue (CAKE, or HTB with fq_codel)
+# at the rate of the first rule matching each uplink, from [[modules.net.shaping]] or the rules
+# the Control API saved in /var/lib/helios/net/shaping.json, and writes what it did to
+# /run/helios-routes/shaping.json for the net module's report. A root qdisc someone else put on
+# an interface is left alone.
 
 [Unit]
 Description=Helios source routing for bonded uplinks
@@ -12,6 +18,8 @@ After=network.target
 [Service]
 User=helios
 ExecStart=/usr/bin/helios net routes
+RuntimeDirectory=helios-routes
+RuntimeDirectoryMode=0755
 Restart=on-failure
 RestartSec=5
 AmbientCapabilities=CAP_NET_ADMIN
