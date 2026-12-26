@@ -915,4 +915,9 @@ fn the_synology_template_loads() {
         assert!(net.read_only, "DSM manages a NAS's network");
         assert!(net.excludes("docker0"));
     }
+    #[cfg(feature = "module-synology")]
+    assert!(
+        config.synology.is_some(),
+        "the synology module runs without a section"
+    );
 }

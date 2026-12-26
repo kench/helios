@@ -47,6 +47,9 @@ enabled = true
 read_only = true
 exclude = ["veth*", "docker*"]
 
+# [modules.synology], DSM's version and model for the Control API, is on without a section;
+# `enabled = false` in one turns it off.
+
 [modules.ptz]
 # PTZ cameras on the LAN over VISCA over IP: presets and home, added through the Control API.
 enabled = true

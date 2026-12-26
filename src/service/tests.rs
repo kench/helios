@@ -91,6 +91,8 @@ fn local_config(service: &MockService, pin_dir: &Path) -> Config {
         gps: None,
         #[cfg(feature = "module-ptz")]
         ptz: None,
+        #[cfg(feature = "module-synology")]
+        synology: None,
         #[cfg(feature = "module-web")]
         web: None,
         ignored_sections: vec!["modules.usb".into()],
