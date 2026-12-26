@@ -96,32 +96,37 @@ pub(crate) fn reconcile(
         ..Outcome::default()
     };
     for change in changes {
-        let result = match &change {
+        let (result, set) = match &change {
             Change::Set {
-                index, rate_kbps, ..
+                index,
+                name,
+                rate_kbps,
             } => {
                 let queue = current.get(index).unwrap_or(&Queue::Default);
-                queues.set(*index, *rate_kbps, queue, kinds).map(Some)
+                (
+                    queues.set(*index, *rate_kbps, queue, kinds).map(Some),
+                    Some(name.clone()),
+                )
             }
-            Change::Remove { index, .. } => queues.remove(*index).map(|()| None),
+            Change::Remove { index, .. } => (queues.remove(*index).map(|()| None), None),
         };
-        match (result, &change) {
-            (Ok(kind), Change::Set { name, .. }) => {
-                outcome.status.insert(name.clone(), applied());
+        match result {
+            Ok(kind) => {
+                if let Some(name) = set {
+                    outcome.status.insert(name, applied());
+                }
                 outcome.applied.push((change, kind));
             }
-            (Ok(kind), Change::Remove { .. }) => outcome.applied.push((change, kind)),
-            (Err(error), Change::Set { name, .. }) => {
-                outcome.status.insert(
-                    name.clone(),
-                    Applied {
-                        state: "failed".into(),
-                        error: Some(error.to_string()),
-                    },
-                );
-                outcome.failed.push((change, error.to_string()));
-            }
-            (Err(error), Change::Remove { .. }) => {
+            Err(error) => {
+                if let Some(name) = set {
+                    outcome.status.insert(
+                        name,
+                        Applied {
+                            state: "failed".into(),
+                            error: Some(error.to_string()),
+                        },
+                    );
+                }
                 outcome.failed.push((change, error.to_string()));
             }
         }

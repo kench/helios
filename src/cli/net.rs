@@ -111,7 +111,9 @@ pub(super) fn run(
 }
 
 /// A shaping reconcile's refused changes as a failure.
-fn refused_queue(outcome: &shaping::plan::Outcome) -> Result<(), super::Failure> {
+fn refused_queue(
+    outcome: &crate::modules::net::shaping::plan::Outcome,
+) -> Result<(), super::Failure> {
     match outcome.failed.first() {
         None => Ok(()),
         Some((change, error)) => Err(super::Failure::error(format!(

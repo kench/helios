@@ -294,7 +294,7 @@ pub(crate) enum StoreError {
 }
 
 /// Writes `bytes` to a temporary file next to `path`, mode 0600, then renames it over `path`.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
