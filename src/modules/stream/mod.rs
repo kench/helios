@@ -824,15 +824,11 @@ impl<'a> Streams<'a> {
     /// Writes `<runtime_dir>/uplinks.json` for automatic uplink shaping (LLD 3, section 11.11):
     /// each connected srtla link's figures by interface (`links`), and the bitrate of the
     /// running streams whose bond uses each interface (`stream_kbps`, their own bitrate, not a
-    /// cap). Nothing when no output is srtla.
+    /// cap). Nothing while no sender runs for an srtla output: a configured one, or a stream's
+    /// own `srtla://` destination (`stream:<id>`).
     fn write_uplinks(&self) {
         let settings = &self.module.settings;
-        if !settings
-            .outputs
-            .values()
-            .any(|output| output.mode == "srtla")
-            || !settings.runtime_dir.exists()
-        {
+        if self.senders.is_empty() || !settings.runtime_dir.exists() {
             return;
         }
         let mut stream_kbps: BTreeMap<String, u32> = BTreeMap::new();

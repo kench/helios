@@ -2579,6 +2579,24 @@ async fn an_srtla_destination_runs_its_own_sender() {
             .is_some_and(|e| e.contains("waiting for output stream:pattern")),
         "{status}"
     );
+    // Its sender's links are figures for automatic shaping (LLD 3, 11.11) too, though no
+    // configured output is srtla. This fake sender sends no statistics, so the file comes with
+    // the next stats tick (stats_interval_s, 30 s; the clock is paused).
+    let figures = runtime.path().join("uplinks.json");
+    let uplinks = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if let Some(read) = std::fs::read(&figures)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("uplinks.json");
+    assert!(uplinks["links"].is_object(), "{uplinks}");
 
     // The configured destination, written out in full, is no override: the sender goes.
     update(
