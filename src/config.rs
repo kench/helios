@@ -122,6 +122,9 @@ pub struct Config {
     /// The `[modules.ptz]` settings, when it's enabled.
     #[cfg(feature = "module-ptz")]
     pub ptz: Option<crate::modules::ptz::PtzSettings>,
+    /// The `[modules.synology]` settings, when it's enabled: on unless the section turns it off.
+    #[cfg(feature = "module-synology")]
+    pub synology: Option<crate::modules::synology::SynologySettings>,
     /// The `[modules.web]` settings, when it's enabled (LLD 13).
     #[cfg(feature = "module-web")]
     pub web: Option<crate::modules::web::WebSettings>,
@@ -180,6 +183,8 @@ struct ModulesSection {
     gps: Option<crate::modules::gps::GpsSettings>,
     #[cfg(feature = "module-ptz")]
     ptz: Option<crate::modules::ptz::PtzSettings>,
+    #[cfg(feature = "module-synology")]
+    synology: Option<crate::modules::synology::SynologySettings>,
     #[cfg(feature = "module-web")]
     web: Option<crate::modules::web::WebSettings>,
     #[cfg(feature = "module-display")]
@@ -422,6 +427,8 @@ impl File {
                 .map(crate::modules::ptz::PtzSettings::check)
                 .transpose()?
                 .flatten(),
+            #[cfg(feature = "module-synology")]
+            synology: self.modules.synology.unwrap_or_default().check(),
             #[cfg(feature = "module-web")]
             web: self
                 .modules

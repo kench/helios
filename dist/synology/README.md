@@ -2,8 +2,10 @@
 
 A DSM 7.2 package (`.spk`) of the Helios agent for x86_64 Synology NAS (built for the DS220+ and
 DS1621+), with the modules a NAS runs: `ptz` (PTZ cameras on the LAN), `web` (the console), `stream`
-(streams from cameras' RTMP, copied to SRT) and `net`, read-only (its network interfaces and
-addresses, for the Control API; Wi-Fi commands are refused). It isn't signed by Synology; it runs as its
+(streams from cameras' RTMP, copied to SRT), `net`, read-only (its network interfaces and
+addresses, for the Control API; Wi-Fi commands are refused), and `synology` (the DSM version,
+build and update, model and platform, from DSM's files; on without a config section, and the
+Control API's GetDevice returns it). It isn't signed by Synology; it runs as its
 own unprivileged user (`helios`), which DSM 7 allows for packages from other publishers.
 
 The Synology workflow (`.github/workflows/synology.yml`) builds it: Helios for x86_64 at glibc

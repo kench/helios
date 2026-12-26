@@ -30,8 +30,9 @@ env:
   # DSM 7.2's glibc (checked on the DS220+ with /lib/libc.so.6).
   GLIBC: "2.36"
   # The modules a NAS runs: PTZ cameras, the console, streams (RTMP in, SRT out), and its
-  # network interfaces, read-only (modules.net.read_only: DSM manages the network).
-  FEATURES: module-stream,module-ptz,module-web,module-net
+  # network interfaces, read-only (modules.net.read_only: DSM manages the network), and DSM's
+  # version and model (the synology module).
+  FEATURES: module-stream,module-ptz,module-web,module-net,module-synology
   # As release.yml.
   ZIG_VERSION: 0.14.1
   CARGO_ZIGBUILD_VERSION: 0.24.1
