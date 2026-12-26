@@ -486,9 +486,15 @@ fn settings_check_patterns() {
             public_address_check: true,
             read_only: false,
             shaping: Vec::new(),
+            shaping_delay_ms: 30,
         };
         assert!(settings.check().is_err(), "{bad:?}");
     }
+    let delay: NetSettings = toml::from_str("shaping_delay_ms = 45").unwrap();
+    assert_eq!(delay.check().unwrap().unwrap().shaping_delay_ms, 45);
+    assert_eq!(NetSettings::default().shaping_delay_ms, 30);
+    let low: NetSettings = toml::from_str("shaping_delay_ms = 5").unwrap();
+    assert!(low.check().is_err());
     assert!(toml::from_str::<NetSettings>("interfaces = []").is_err());
     let read_only: NetSettings = toml::from_str("read_only = true").unwrap();
     assert!(read_only.check().unwrap().unwrap().read_only);
@@ -1266,11 +1272,13 @@ async fn reports_uplink_shaping_and_sets_its_rules() {
             sent_bytes: 100,
             backlog_bytes: 0,
             drops: 0,
+            delay_us: 0,
         },
         stream: ClassStats {
             sent_bytes: 9000,
             backlog_bytes: 1500,
             drops: 3,
+            delay_us: 0,
         },
     };
     let queues = Arc::new(Fake::new(
@@ -1293,7 +1301,10 @@ async fn reports_uplink_shaping_and_sets_its_rules() {
     let first = next_report(&mut reports).await;
     assert_eq!(
         first["shaping"],
-        json!({"rules": [{"match": "enP4*", "rate_kbps": 5000}], "source": "config"})
+        json!({
+            "rules": [{"match": "enP4*", "rate_kbps": 5000}], "source": "config",
+            "delay_threshold_ms": 30, "delay_threshold_source": "config",
+        })
     );
     assert_eq!(
         first["interfaces"]["enP4p65s0"]["shaping"],
@@ -1308,13 +1319,17 @@ async fn reports_uplink_shaping_and_sets_its_rules() {
     let outcome = ask(
         &commands,
         "shaping.set",
-        json!({"rules": {"set": [{"match": "wwan0", "rate_kbps": 4000}]}}),
+        json!({
+            "rules": {"set": [{"match": "wwan0", "rate_kbps": 4000, "auto": true}]},
+            "delay_threshold_ms": 50,
+        }),
     )
     .await;
     assert_eq!(
         outcome,
         crate::router::Outcome::Ok(json!({
-            "rules": [{"match": "wwan0", "rate_kbps": 4000}], "source": "control",
+            "rules": [{"match": "wwan0", "rate_kbps": 4000, "auto": true}], "source": "control",
+            "delay_threshold_ms": 50, "delay_threshold_source": "control",
         }))
     );
     let second = next_report(&mut reports).await;
@@ -1340,6 +1355,7 @@ async fn reports_uplink_shaping_and_sets_its_rules() {
         outcome,
         crate::router::Outcome::Ok(json!({
             "rules": [{"match": "enP4*", "rate_kbps": 5000}], "source": "config",
+            "delay_threshold_ms": 30, "delay_threshold_source": "config",
         }))
     );
     let third = next_report(&mut reports).await;

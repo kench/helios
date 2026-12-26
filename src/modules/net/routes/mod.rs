@@ -11,22 +11,26 @@
 //!
 //! It also keeps uplink shaping's queues (LLD 3, section 11; [`super::shaping`]), from the rules
 //! in `[[modules.net.shaping]]` or the ones the net module saved from the Control API, which it
-//! checks for every few seconds.
+//! checks for every few seconds. For automatic rules (section 11.11) it runs their controllers
+//! once a second ([`Steering`]), from the stream daemon's srtla figures, and changes the rate in
+//! place.
 
 pub(crate) mod kernel;
 pub(crate) mod plan;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::NetSettings;
 use super::netlink::{IFF_LOOPBACK, Kernel, Rtnetlink};
-use super::shaping::kernel::{Kind, QueueKernel, Tc};
-use super::shaping::{self, Rule};
+use super::shaping::auto::{self, Controller, Sample, Signals};
+use super::shaping::kernel::{Kind, Queue, QueueKernel, Tc};
+use super::shaping::{self, Applied, Rule, rule_for};
 use kernel::RouteKernel;
 use plan::{Change, Uplink};
 
@@ -38,6 +42,8 @@ const MAX_DELAY: Duration = Duration::from_secs(5);
 const RESYNC: Duration = Duration::from_secs(60);
 /// How often the saved shaping rules are checked for a change.
 const STORE_POLL: Duration = Duration::from_secs(5);
+/// How often automatic rules' controllers run.
+const STEER: Duration = Duration::from_secs(1);
 
 /// What one reconcile found and did.
 #[derive(Debug, Default)]
@@ -109,27 +115,117 @@ pub(crate) struct Shaping<'a> {
     pub(crate) queues: &'a dyn QueueKernel,
     /// `[[modules.net.shaping]]`.
     pub(crate) configured: &'a [Rule],
+    /// `[modules.net]`'s `shaping_delay_ms`.
+    pub(crate) configured_delay_ms: u32,
     /// The Control API's rules, which win while they're saved.
     pub(crate) store: &'a Path,
+    /// The stream daemon's srtla figures, for automatic rules.
+    pub(crate) signals: &'a Path,
     /// The queues to try, in order.
     pub(crate) kinds: &'a [Kind],
 }
 
 impl Shaping<'_> {
-    /// The rules that apply; `helios.toml`'s if the saved ones can't be read.
-    fn rules(&self) -> Vec<Rule> {
-        match shaping::effective(self.configured, self.store) {
-            Ok((rules, _)) => rules,
+    /// The rules and threshold that apply; `helios.toml`'s if the saved ones can't be read.
+    pub(crate) fn effective(&self) -> shaping::Effective {
+        match shaping::effective(self.configured, self.configured_delay_ms, self.store) {
+            Ok(effective) => effective,
             Err(error) => {
                 tracing::warn!(%error, "the saved shaping rules can't be read; using helios.toml's");
-                self.configured.to_vec()
+                shaping::Effective::configured(self.configured, self.configured_delay_ms)
+            }
+        }
+    }
+}
+
+/// Automatic rules' controllers, by interface (section 11.11).
+#[derive(Debug, Default)]
+pub(crate) struct Steering {
+    controllers: BTreeMap<String, Controller>,
+}
+
+impl Steering {
+    /// One update: each automatic uplink's controller fed its queue's counters (`queues`) and
+    /// the stream daemon's figures, and the rates they set. An uplink whose rule changed gets a
+    /// new controller; one that's gone, or no longer automatic, loses its own.
+    pub(crate) fn step(
+        &mut self,
+        rules: &[Rule],
+        threshold_ms: u32,
+        links: &[(u32, String)],
+        queues: &BTreeMap<u32, Queue>,
+        signals: &Signals,
+        now: std::time::Instant,
+    ) -> BTreeMap<String, u32> {
+        let mut targets = BTreeMap::new();
+        for (index, name) in links {
+            let Some(rule) = rule_for(rules, name).filter(|rule| rule.auto) else {
+                continue;
+            };
+            let stream_kbps = signals.stream_kbps.get(name).copied();
+            let controller = self
+                .controllers
+                .entry(name.clone())
+                .or_insert_with(|| Controller::new(rule, stream_kbps));
+            if controller.rule() != rule {
+                *controller = Controller::new(rule, stream_kbps);
+            }
+            let (own_delay_ms, sent_bytes, drops) = match queues.get(index) {
+                Some(Queue::Ours { kind, stream, .. }) => {
+                    let own = if *kind == Some(Kind::Cake) {
+                        // Microseconds to milliseconds.
+                        #[allow(clippy::cast_precision_loss)]
+                        let ms = stream.delay_us as f64 / 1000.0;
+                        ms
+                    } else {
+                        auto::HTB_OWN_DELAY_MS
+                    };
+                    (own, stream.sent_bytes, stream.drops)
+                }
+                _ => (0.0, 0, 0),
+            };
+            let sample = Sample {
+                link: signals.links.get(name).copied(),
+                own_delay_ms,
+                sent_bytes,
+                drops,
+                stream_kbps,
+            };
+            targets.insert(name.clone(), controller.step(&sample, threshold_ms, now));
+        }
+        self.controllers
+            .retain(|name, _| targets.contains_key(name));
+        targets
+    }
+
+    /// The controllers' current rates, between updates, for uplinks whose automatic rule
+    /// hasn't changed.
+    pub(crate) fn targets(&self, rules: &[Rule]) -> BTreeMap<String, u32> {
+        self.controllers
+            .iter()
+            .filter(|(name, controller)| rule_for(rules, name) == Some(controller.rule()))
+            .map(|(name, controller)| (name.clone(), controller.rate()))
+            .collect()
+    }
+
+    /// The automatic uplinks.
+    pub(crate) fn names(&self) -> BTreeSet<String> {
+        self.controllers.keys().cloned().collect()
+    }
+
+    /// Adds each controller's state to the uplinks' status.
+    pub(crate) fn annotate(&self, status: &mut BTreeMap<String, Applied>) {
+        for (name, controller) in &self.controllers {
+            if let Some(applied) = status.get_mut(name) {
+                applied.auto = Some(controller.status());
             }
         }
     }
 }
 
 /// Reads the network and puts each uplink's queue as the rules want it: the interfaces that get
-/// source routing's checks (not excluded, not virtual) and aren't loopback.
+/// source routing's checks (not excluded, not virtual) and aren't loopback. With `step`, the
+/// automatic rules' controllers run first (once a second); otherwise they keep their rates.
 ///
 /// # Errors
 ///
@@ -138,6 +234,8 @@ pub(crate) fn shape(
     kernel: &dyn Kernel,
     shaper: &Shaping<'_>,
     skip: &dyn Fn(&str) -> bool,
+    steering: &mut Steering,
+    step: Option<std::time::Instant>,
 ) -> io::Result<shaping::plan::Outcome> {
     let tables = super::netlink::read(kernel)?;
     let links: Vec<(u32, String)> = tables
@@ -146,16 +244,49 @@ pub(crate) fn shape(
         .filter(|link| link.flags & IFF_LOOPBACK == 0 && !skip(&link.name))
         .map(|link| (link.index, link.name.clone()))
         .collect();
-    shaping::plan::reconcile(shaper.queues, &links, &shaper.rules(), shaper.kinds)
+    let effective = shaper.effective();
+    let targets = match step {
+        Some(now) => {
+            let queues = shaper.queues.queues()?;
+            let signals = Signals::read(shaper.signals, SystemTime::now());
+            steering.step(
+                &effective.rules,
+                effective.delay_threshold_ms,
+                &links,
+                &queues,
+                &signals,
+                now,
+            )
+        }
+        None => steering.targets(&effective.rules),
+    };
+    let mut outcome = shaping::plan::reconcile(
+        shaper.queues,
+        &links,
+        &effective.rules,
+        shaper.kinds,
+        &targets,
+    )?;
+    steering.annotate(&mut outcome.status);
+    Ok(outcome)
 }
 
-/// Logs what a shaping reconcile did.
-fn log_shaping(outcome: &shaping::plan::Outcome) {
+/// Logs what a shaping reconcile did; an automatic uplink's rate changes (`quiet`) only at debug,
+/// since they come every few seconds.
+fn log_shaping(outcome: &shaping::plan::Outcome, quiet: &BTreeSet<String>) {
     for (change, error) in &outcome.failed {
         tracing::warn!(?change, %error, "the kernel refused an uplink shaping change");
     }
     for (change, kind) in &outcome.applied {
         match (change, kind) {
+            (
+                shaping::plan::Change::Set {
+                    name, rate_kbps, ..
+                },
+                Some(kind),
+            ) if quiet.contains(name) => {
+                tracing::debug!(interface = %name, rate_kbps, queue = kind.name(), "automatic rate");
+            }
             (
                 shaping::plan::Change::Set {
                     name, rate_kbps, ..
@@ -276,19 +407,24 @@ async fn watch(settings: &NetSettings, sysfs: &Path, kinds: &[Kind]) -> io::Resu
     let shaper = Shaping {
         queues: &Tc,
         configured: &settings.shaping,
+        configured_delay_ms: settings.shaping_delay_ms,
         store,
+        signals: Path::new(shaping::SIGNALS),
         kinds,
     };
+    let mut steering = Steering::default();
     let first = reconcile(&Rtnetlink, &kernel::Netlink, &skip)?;
     log(&first);
     log_rp_filter(&first.uplinks);
     let mut written = None;
     let mut saved = stamp(store);
-    shape_logged(&shaper, &skip, status, &mut written);
+    shape_logged(&shaper, &skip, status, &mut written, &mut steering, None);
     let mut first_change: Option<Instant> = None;
     let mut quiet_until = Instant::now();
     let mut resync_at = Instant::now() + RESYNC;
     let mut poll = tokio::time::interval(STORE_POLL);
+    let mut steer = tokio::time::interval(STEER);
+    steer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let due = first_change.map(|first| quiet_until.min(first + MAX_DELAY));
         tokio::select! {
@@ -307,25 +443,31 @@ async fn watch(settings: &NetSettings, sysfs: &Path, kinds: &[Kind]) -> io::Resu
                 if now != saved {
                     saved = now;
                     tracing::info!("the saved shaping rules changed");
-                    shape_logged(&shaper, &skip, status, &mut written);
+                    shape_logged(&shaper, &skip, status, &mut written, &mut steering, None);
+                }
+            }
+            _ = steer.tick() => {
+                if shaper.effective().rules.iter().any(|rule| rule.auto) {
+                    let now = std::time::Instant::now();
+                    shape_logged(&shaper, &skip, status, &mut written, &mut steering, Some(now));
                 }
             }
             () = sleep_until(due) => {
                 first_change = None;
                 reconcile_logged(&skip);
-                shape_logged(&shaper, &skip, status, &mut written);
+                shape_logged(&shaper, &skip, status, &mut written, &mut steering, None);
                 resync_at = Instant::now() + RESYNC;
             }
             () = tokio::time::sleep_until(resync_at) => {
                 reconcile_logged(&skip);
-                shape_logged(&shaper, &skip, status, &mut written);
+                shape_logged(&shaper, &skip, status, &mut written, &mut steering, None);
                 resync_at = Instant::now() + RESYNC;
             }
         }
     }
     match shaping::plan::remove(&Tc) {
         Ok(removed) => {
-            log_shaping(&removed);
+            log_shaping(&removed, &BTreeSet::new());
             tracing::info!(removed = removed.applied.len(), "uplink shaping removed");
         }
         Err(error) => tracing::warn!(%error, "can't remove uplink shaping"),
@@ -341,10 +483,12 @@ fn shape_logged(
     skip: &dyn Fn(&str) -> bool,
     status: &Path,
     written: &mut Option<Vec<u8>>,
+    steering: &mut Steering,
+    step: Option<std::time::Instant>,
 ) {
-    match shape(&Rtnetlink, shaper, skip) {
+    match shape(&Rtnetlink, shaper, skip, steering, step) {
         Ok(outcome) => {
-            log_shaping(&outcome);
+            log_shaping(&outcome, &steering.names());
             write_status(status, &outcome, written);
         }
         Err(error) => tracing::warn!(%error, "can't reconcile uplink shaping"),
@@ -384,6 +528,12 @@ pub(crate) fn settings(config: &Path) -> Result<NetSettings, String> {
     };
     shaping::check(&settings.shaping)
         .map_err(|problem| format!("{}: [[modules.net.shaping]]: {problem}", config.display()))?;
+    shaping::check_delay(settings.shaping_delay_ms).map_err(|problem| {
+        format!(
+            "{}: [modules.net]: shaping_delay_ms: {problem}",
+            config.display()
+        )
+    })?;
     Ok(settings)
 }
 

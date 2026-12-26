@@ -9,7 +9,8 @@
 # at the rate of the first rule matching each uplink, from [[modules.net.shaping]] or the rules
 # the Control API saved in /var/lib/helios/net/shaping.json, and writes what it did to
 # /run/helios-routes/shaping.json for the net module's report. A root qdisc someone else put on
-# an interface is left alone.
+# an interface is left alone. For automatic rules it sets the rate once a second from the
+# srtla_send figures the stream daemon writes to /run/helios-stream/uplinks.json (LLD 3, 11.11).
 
 [Unit]
 Description=Helios source routing for bonded uplinks

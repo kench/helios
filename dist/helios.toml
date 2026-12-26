@@ -90,6 +90,8 @@ public_address_check = true      # each source-routed uplink's public IPv4 (publ
 read_only = false                # true: report only, refusing the Wi-Fi and shaping commands
                                  # (net.wifi.set, net.wifi.remove, net.shaping.set), where the
                                  # system manages the network (DSM)
+# shaping_delay_ms = 30          # automatic shaping: the delay beyond the board (10 to 500 ms)
+                                 # an uplink may add under load before its rate is cut
 # Uplink shaping (LLD 3, section 11): each uplink the first matching rule names sends at most
 # rate_kbps, with Helios's own traffic (MQTT, its HTTPS calls) ahead of the streams, so commands
 # still get through on a full link. Set the rate a little below the uplink's real upload rate.
@@ -98,6 +100,15 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # [[modules.net.shaping]]
 # match = "wwan*"                # an interface name, a prefix followed by *, or * for every uplink
 # rate_kbps = 4000               # 100 to 1000000
+#
+# Automatic (LLD 3, section 11.11): helios-routes sets the rate itself, from the delay the uplink
+# adds under load as srtla_send measures it, so a cellular uplink needs no figure. Every other
+# setting is optional: rate_kbps is the start (default: the streams' bitrate times 1.25),
+# min_kbps and max_kbps the bounds (defaults 500 and 100000). With no srtla stream on the uplink
+# it holds its start rate.
+# [[modules.net.shaping]]
+# match = "wwan*"
+# auto = true
 
 [modules.gps]
 # The position, from gpsd (LLD 10): needs a Helios built with --features module-gps (the boards'

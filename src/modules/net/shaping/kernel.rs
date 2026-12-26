@@ -53,6 +53,7 @@ const TCA_CAKE_STATS_TIN_STATS: u16 = 10;
 const TCA_CAKE_TIN_STATS_SENT_BYTES64: u16 = 3;
 const TCA_CAKE_TIN_STATS_DROPPED_PACKETS: u16 = 4;
 const TCA_CAKE_TIN_STATS_BACKLOG_BYTES: u16 = 11;
+const TCA_CAKE_TIN_STATS_AVG_DELAY_US: u16 = 19;
 const TCA_HTB_PARMS: u16 = 1;
 const TCA_HTB_INIT: u16 = 2;
 const TCA_U32_CLASSID: u16 = 1;
@@ -91,12 +92,14 @@ impl Kind {
     }
 }
 
-/// One class's counters: what it sent, what waits in it, what it dropped (packets).
+/// One class's counters: what it sent, what waits in it, what it dropped (packets), and for
+/// CAKE the average queueing delay of its busiest tin (µs; 0 where the kernel doesn't say).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ClassStats {
     pub(crate) sent_bytes: u64,
     pub(crate) backlog_bytes: u64,
     pub(crate) drops: u64,
+    pub(crate) delay_us: u64,
 }
 
 impl ClassStats {
@@ -112,6 +115,7 @@ impl ClassStats {
         self.sent_bytes = self.sent_bytes.saturating_add(other.sent_bytes);
         self.backlog_bytes = self.backlog_bytes.saturating_add(other.backlog_bytes);
         self.drops = self.drops.saturating_add(other.drops);
+        self.delay_us = self.delay_us.max(other.delay_us);
     }
 }
 
@@ -228,6 +232,20 @@ impl QueueKernel for Tc {
                 &cake_body(index, rate_kbps),
             )?;
             return Ok(Kind::Cake);
+        }
+        if let Queue::Ours {
+            kind: Some(Kind::Htb),
+            rate_kbps: Some(_),
+            ..
+        } = current
+            && kinds.contains(&Kind::Htb)
+        {
+            // A complete HTB changes its classes' rates in place, with no packets lost: an
+            // automatic rule's changes (section 11.11).
+            for body in htb_classes(index, rate_kbps) {
+                request(RTM_NEWTCLASS, NLM_F_REQUEST | NLM_F_ACK, &body)?;
+            }
+            return Ok(Kind::Htb);
         }
         if matches!(current, Queue::Ours { .. }) {
             self.remove(index)?;
@@ -586,6 +604,9 @@ fn cake_queue(attrs: &[(u16, &[u8])]) -> io::Result<Queue> {
                             .and_then(|v| u32_at(v, 0))
                             .map_or(0, u64::from),
                         drops: find(&tin, TCA_CAKE_TIN_STATS_DROPPED_PACKETS)
+                            .and_then(|v| u32_at(v, 0))
+                            .map_or(0, u64::from),
+                        delay_us: find(&tin, TCA_CAKE_TIN_STATS_AVG_DELAY_US)
                             .and_then(|v| u32_at(v, 0))
                             .map_or(0, u64::from),
                     };

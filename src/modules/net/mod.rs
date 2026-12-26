@@ -66,6 +66,9 @@ pub struct NetSettings {
     /// `[[modules.net.shaping]]`: uplink shaping's rules (LLD 3, section 11), in order, until
     /// the Control API sets its own.
     pub(crate) shaping: Vec<shaping::Rule>,
+    /// How much delay beyond the device an automatic rule's uplink may add under load before
+    /// its rate is cut, ms (section 11.11), until the Control API sets its own.
+    pub(crate) shaping_delay_ms: u32,
     /// Report only: refuse the commands that change the device's network (`wifi.set`,
     /// `wifi.remove`, `shaping.set`), for a device whose network something else manages, such as a Synology
     /// NAS (DSM). `wifi.list` still answers.
@@ -79,6 +82,7 @@ impl Default for NetSettings {
             exclude: vec!["veth*".into()],
             public_address_check: true,
             shaping: Vec::new(),
+            shaping_delay_ms: shaping::DELAY_MS,
             read_only: false,
         }
     }
@@ -101,6 +105,8 @@ impl NetSettings {
         }
         shaping::check(&self.shaping)
             .map_err(|problem| format!("modules.net.shaping: {problem}"))?;
+        shaping::check_delay(self.shaping_delay_ms)
+            .map_err(|problem| format!("modules.net.shaping_delay_ms: {problem}"))?;
         Ok(self.enabled.then_some(self))
     }
 
@@ -348,8 +354,7 @@ impl NetModule {
             let tables = netlink::read(kernel.as_ref())?;
             let mut snapshot = snapshot::build_with(&tables, &sysfs, &settings, wireless.as_ref());
             let shaping = shaping_report(
-                &settings.shaping,
-                &shaping_store,
+                &effective_shaping(&settings.shaping, settings.shaping_delay_ms, &shaping_store),
                 &shaping_status,
                 queues.as_ref(),
                 &tables,
@@ -515,21 +520,33 @@ impl NetModule {
     /// shaping rules, or removes them so `helios.toml`'s apply (section 11.10). `helios net
     /// routes` sees the change within seconds. Answers the rules that now apply.
     fn shaping_set(&self, args: &Value) -> (Outcome, bool) {
-        let rules = match shaping::parse_set(args) {
-            Ok(rules) => rules,
+        let saved = match shaping::parse_set(args) {
+            Ok(saved) => saved,
             Err(message) => return (Outcome::error(codes::INVALID_MESSAGE, message), false),
         };
-        if let Err(error) = shaping::save(&self.shaping_store, rules.as_deref()) {
+        if let Err(error) = shaping::save(&self.shaping_store, saved.as_ref()) {
             tracing::warn!(%error, "the shaping rules can't be saved");
             return (
                 Outcome::error(codes::INTERNAL, format!("the shaping rules: {error}")),
                 false,
             );
         }
-        let (rules, source) = shaping::effective(&self.settings.shaping, &self.shaping_store)
-            .unwrap_or_else(|_| (self.settings.shaping.clone(), shaping::Source::Config));
-        tracing::info!(rules = rules.len(), ?source, "uplink shaping rules set");
-        (Outcome::Ok(shaping::rules_report(&rules, source)), true)
+        let effective = self.effective_shaping();
+        tracing::info!(
+            rules = effective.rules.len(), source = ?effective.source,
+            delay_threshold_ms = effective.delay_threshold_ms, "uplink shaping rules set"
+        );
+        (Outcome::Ok(shaping::rules_report(&effective)), true)
+    }
+
+    /// The shaping rules and threshold that apply; `helios.toml`'s if the saved ones can't be
+    /// read.
+    fn effective_shaping(&self) -> shaping::Effective {
+        effective_shaping(
+            &self.settings.shaping,
+            self.settings.shaping_delay_ms,
+            &self.shaping_store,
+        )
     }
 
     /// `net.wifi.list`: the networks, without passphrases.
@@ -559,17 +576,13 @@ fn store_failed(error: &std::io::Error) -> Outcome {
 /// The shaping rules that apply (`{rules, source}`), and each matched interface's `shaping` added
 /// to `interfaces` (not virtual ones, which `helios net routes` doesn't shape).
 fn shaping_report(
-    configured: &[shaping::Rule],
-    store: &std::path::Path,
+    effective: &shaping::Effective,
     status: &std::path::Path,
     queues: &dyn QueueKernel,
     tables: &netlink::Tables,
     interfaces: &mut Map<String, Value>,
 ) -> Value {
-    let (rules, source) = shaping::effective(configured, store).unwrap_or_else(|error| {
-        tracing::warn!(%error, "the saved shaping rules can't be read; using helios.toml's");
-        (configured.to_vec(), shaping::Source::Config)
-    });
+    let rules = &effective.rules;
     if !rules.is_empty() {
         let current = queues.queues().unwrap_or_else(|error| {
             tracing::warn!(%error, "can't read the uplinks' queues");
@@ -585,12 +598,24 @@ fn shaping_report(
                 .iter()
                 .find(|link| link.name == *name)
                 .and_then(|link| current.get(&link.index));
-            if let Some(report) = shaping::report(&rules, name, queue, &applied) {
+            if let Some(report) = shaping::report(rules, name, queue, &applied) {
                 interface["shaping"] = report;
             }
         }
     }
-    shaping::rules_report(&rules, source)
+    shaping::rules_report(effective)
+}
+
+/// The shaping rules and threshold that apply; `helios.toml`'s if the saved ones can't be read.
+fn effective_shaping(
+    configured: &[shaping::Rule],
+    configured_delay_ms: u32,
+    store: &std::path::Path,
+) -> shaping::Effective {
+    shaping::effective(configured, configured_delay_ms, store).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the saved shaping rules can't be read; using helios.toml's");
+        shaping::Effective::configured(configured, configured_delay_ms)
+    })
 }
 
 /// The listener thread: tells the module about each change, until the module stops listening

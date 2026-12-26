@@ -806,6 +806,47 @@ impl<'a> Streams<'a> {
         }
     }
 
+    /// Writes `<runtime_dir>/uplinks.json` for automatic uplink shaping (LLD 3, section 11.11):
+    /// each connected srtla link's figures by interface (`links`), and the bitrate of the
+    /// running streams whose bond uses each interface (`stream_kbps`, their own bitrate, not a
+    /// cap). Nothing when no output is srtla.
+    fn write_uplinks(&self) {
+        let settings = &self.module.settings;
+        if !settings
+            .outputs
+            .values()
+            .any(|output| output.mode == "srtla")
+            || !settings.runtime_dir.exists()
+        {
+            return;
+        }
+        let mut stream_kbps: BTreeMap<String, u32> = BTreeMap::new();
+        for entry in &self.entries {
+            if entry.job.is_none() {
+                continue;
+            }
+            for interface in self.senders.bonded_interfaces(&entry.config.output) {
+                let kbps = stream_kbps.entry(interface).or_default();
+                *kbps = kbps.saturating_add(entry.bitrate_kbps);
+            }
+        }
+        let at = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let body = json!({
+            "at": at,
+            "links": self.senders.uplink_figures(),
+            "stream_kbps": stream_kbps,
+        });
+        let path = settings.runtime_dir.join("uplinks.json");
+        let temporary = path.with_extension("json.tmp");
+        let written = std::fs::write(&temporary, format!("{body}\n"))
+            .and_then(|()| std::fs::rename(&temporary, &path));
+        if let Err(error) = written {
+            tracing::debug!(%error, path = %path.display(), "can't write the uplinks' figures");
+        }
+    }
+
     /// Adaptive RTMP streams' ceilings, from their cameras' bitrates: a change of more than 10%
     /// reaches a running encoder as a new range (SIGHUP), so the ceiling doesn't chase noise.
     fn follow_sources(&mut self) {
@@ -955,8 +996,12 @@ impl<'a> Streams<'a> {
                 Some(disk) = self.disk_rx.recv() => self.disk_checked(disk),
                 Some((job, snapshot)) = self.sender_stats.recv() => {
                     self.senders.stats(job, snapshot, Instant::now());
+                    self.write_uplinks();
                 }
-                _ = stats.tick() => self.stats(&ctx),
+                _ = stats.tick() => {
+                    self.stats(&ctx);
+                    self.write_uplinks();
+                }
                 () = tokio::time::sleep_until(wake) => {}
             }
         }
