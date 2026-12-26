@@ -93,12 +93,13 @@ fn the_start_rate_is_the_rules_or_the_streams() {
     let mut rule = automatic(Some(4000));
     assert_eq!(Controller::new(&rule, Some(3000)).rate(), 4000);
     rule.start_from_stream = true;
-    assert_eq!(Controller::new(&rule, Some(3000)).rate(), 3750);
+    // 3000 over the cap's 85%.
+    assert_eq!(Controller::new(&rule, Some(3000)).rate(), 3530);
     // With no stream yet, the rule's rate.
     assert_eq!(Controller::new(&rule, None).rate(), 4000);
     // No rate in helios.toml: the streams', or the minimum.
     let bare = automatic(None);
-    assert_eq!(Controller::new(&bare, Some(2000)).rate(), 2500);
+    assert_eq!(Controller::new(&bare, Some(2000)).rate(), 2353);
     assert_eq!(Controller::new(&bare, None).rate(), 500);
     let status = Controller::new(&bare, None).status();
     assert_eq!((status.min_kbps, status.max_kbps), (500, 100_000));
@@ -115,8 +116,8 @@ fn a_stream_starting_later_moves_the_start_before_any_signal() {
         stream_kbps: Some(4000),
         ..Sample::default()
     };
-    assert_eq!(controller.step(&sample, 30, now), 5000);
-    assert_eq!(controller.status().start_kbps, 5000);
+    assert_eq!(controller.step(&sample, 30, now), 4706);
+    assert_eq!(controller.status().start_kbps, 4706);
 }
 
 #[test]
@@ -139,12 +140,14 @@ fn a_streams_bitrate_after_the_signal_still_moves_the_start_in_fast_start() {
     controller.step(&quiet, 30, start);
     let streaming = Sample {
         link: Some(link),
-        stream_kbps: Some(2500),
+        // rpi5test: 2500 kbit/s of video and 128 of AAC.
+        stream_kbps: Some(2628),
         ..Sample::default()
     };
     let rate = controller.step(&streaming, 30, start + Duration::from_secs(1));
-    assert_eq!(controller.status().start_kbps, 3125);
-    assert!(rate >= 3125, "{rate}");
+    // The cap at 3092 is 85% of it less the audio: the stream's 2500, uncapped.
+    assert_eq!(controller.status().start_kbps, 3092);
+    assert!(rate >= 3092, "{rate}");
     assert_eq!(controller.status().phase, Phase::FastStart);
 }
 

@@ -351,6 +351,14 @@ struct Entry {
 
 impl Entry {
     /// The bitrate the encoder is given: the stream's, or its cap when lower.
+    /// The audio's bitrate as the shaping cap counts it: none for a profile without audio.
+    fn audio_kbps(&self, settings: &StreamSettings) -> u32 {
+        match self.profile(settings) {
+            Some(profile) if profile.audio == "none" => 0,
+            _ => cap::AUDIO_KBPS,
+        }
+    }
+
     fn encoder_kbps(&self) -> u32 {
         self.bitrate_cap
             .map_or(self.bitrate_kbps, |cap| cap.min(self.bitrate_kbps))
@@ -822,9 +830,9 @@ impl<'a> Streams<'a> {
     }
 
     /// Writes `<runtime_dir>/uplinks.json` for automatic uplink shaping (LLD 3, section 11.11):
-    /// each connected srtla link's figures by interface (`links`), and the bitrate of the
-    /// streams set live whose bond uses each interface (`stream_kbps`, their own bitrate, not a
-    /// cap). Nothing while no sender runs for an srtla output: a configured one, or a stream's
+    /// each connected srtla link's figures by interface (`links`), and what the streams set live
+    /// whose bond uses each interface send (`stream_kbps`: their own bitrate, not a cap, and
+    /// their audio's). Nothing while no sender runs for an srtla output: a configured one, or a stream's
     /// own `srtla://` destination (`stream:<id>`).
     fn write_uplinks(&self) {
         let settings = &self.module.settings;
@@ -839,9 +847,13 @@ impl<'a> Streams<'a> {
             if !entry.desired_live {
                 continue;
             }
+            // With its audio, as the cap counts it, so the start rate leaves the stream uncapped.
+            let sends = entry
+                .bitrate_kbps
+                .saturating_add(entry.audio_kbps(settings));
             for interface in self.senders.bonded_interfaces(&entry.config.output) {
                 let kbps = stream_kbps.entry(interface).or_default();
-                *kbps = kbps.saturating_add(entry.bitrate_kbps);
+                *kbps = kbps.saturating_add(sends);
             }
         }
         let at = SystemTime::now()
@@ -886,10 +898,7 @@ impl<'a> Streams<'a> {
             } else {
                 Vec::new()
             };
-            let audio_kbps = match entry.profile(&self.module.settings) {
-                Some(profile) if profile.audio == "none" => 0,
-                _ => cap::AUDIO_KBPS,
-            };
+            let audio_kbps = entry.audio_kbps(&self.module.settings);
             let target = cap::target(&status, &bond, entry.bitrate_kbps, audio_kbps);
             let (current, bitrate) = (entry.bitrate_cap, entry.bitrate_kbps);
             let entry = &mut self.entries[index];

@@ -13,8 +13,9 @@
 //!   link busy (above 75% of the rate) or Helios's queue dropping raises it, doubling each second
 //!   until the first cut (fast start), 5% a second after; 30 s with the link idle (under 50%)
 //!   drifts it back to the start rate and fast start begins again.
-//! - The start: the rule's rate, or (`start_from_stream`, or no rate in `helios.toml`) the
-//!   bitrate of the streams using the uplink times 1.25.
+//! - The start: the rule's rate, or (`start_from_stream`, or no rate in `helios.toml`) the rate
+//!   at which the stream daemon's encoder cap leaves the streams using the uplink their full
+//!   bitrate: what they send with their audio, divided by the cap's 85%.
 //! - With no signal for [`NO_SIGNAL_HOLD`], the uplink holds its start rate.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -310,12 +311,18 @@ impl Controller {
     }
 }
 
-/// The start rate: the streams' bitrate times 1.25 for a rule that follows them (when known),
-/// else the rule's rate or its minimum; within the bounds.
+/// The share of an uplink's rate the stream daemon's encoder cap gives the streams
+/// (`stream::cap::SHARE_PERCENT`; module-net builds without module-stream, so it's repeated).
+const STREAM_SHARE_PERCENT: u64 = 85;
+
+/// The start rate: for a rule that follows the streams (when known), what they send (bitrate
+/// and audio) over the cap's share, so the cap at the start is their bitrate; else the rule's
+/// rate or its minimum; within the bounds.
 fn start_rate(rule: &Rule, stream_kbps: Option<u32>, min: u32, max: u32) -> u32 {
-    let from_stream = stream_kbps
-        .filter(|_| rule.follows_stream())
-        .map(|kbps| kbps.saturating_add(kbps / 4));
+    let from_stream = stream_kbps.filter(|_| rule.follows_stream()).map(|kbps| {
+        let start = (u64::from(kbps) * 100).div_ceil(STREAM_SHARE_PERCENT);
+        u32::try_from(start).unwrap_or(u32::MAX)
+    });
     from_stream
         .unwrap_or_else(|| rule.base_kbps())
         .clamp(min, max)

@@ -103,7 +103,8 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 #
 # Automatic (LLD 3, section 11.11): helios-routes sets the rate itself, from the delay the uplink
 # adds under load as srtla_send measures it, so a cellular uplink needs no figure. Every other
-# setting is optional: rate_kbps is the start (default: the streams' bitrate times 1.25),
+# setting is optional: rate_kbps is the start (default: the rate at which the encoder cap leaves
+# the streams their full bitrate, their bitrate and audio over 85%),
 # min_kbps and max_kbps the bounds (defaults 500 and 100000). With no srtla stream on the uplink
 # it holds its start rate.
 # [[modules.net.shaping]]

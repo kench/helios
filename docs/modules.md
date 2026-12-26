@@ -290,8 +290,10 @@ the board, where Helios's own traffic goes first.
   - **Raise:** low delay with the link busy (75% of the rate) or Helios's queue dropping
     doubles the rate each second until the first cut (fast start), then adds 5% a second.
   - **Idle:** 30 s under 50% drifts it back to the start rate, and fast start begins again.
-  - **Start:** `rate_kbps`, or (`start_from_stream`, or no rate) the bitrate of the streams
-    bonding the uplink times 1.25. Within `min_kbps` and `max_kbps` (defaults 500 and 100,000).
+  - **Start:** `rate_kbps`, or (`start_from_stream`, or no rate) the rate at which the encoder
+    cap leaves the streams bonding the uplink their full bitrate: their bitrate and audio
+    (`stream_kbps` in `uplinks.json`) over 85%, 3092 kbit/s for 2500 with AAC. Within
+    `min_kbps` and `max_kbps` (defaults 500 and 100,000).
   - **No signal:** no srtla link on the uplink for 10 s holds the start rate.
   - The rate changes in place (CAKE's rate, or HTB's classes), with no packets lost, and the
     status in `/run/helios-routes/shaping.json` has each uplink's applied rate.
