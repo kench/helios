@@ -13,7 +13,10 @@
 //! - HTB, where the kernel has no CAKE: class `1:` at the rate, Helios's own class
 //!   `4:` (a tenth of the rate guaranteed, priority 0) and the streams' `2:` (the rest,
 //!   priority 1, the default), both able to borrow up to the whole rate, each with fq_codel,
-//!   and an `fw` filter sending mark [`CONTROL_MARK`] to `4:`.
+//!   and a `u32` filter sending mark [`CONTROL_MARK`] to `4:`. Not `fw`: the Orange Pi's
+//!   Armbian vendor kernel (6.1) has no `cls_fw`, but has `cls_u32` with its mark match
+//!   (`CONFIG_CLS_U32_MARK`). A kernel without that match would drop the mark and send
+//!   everything to `4:`, so the filter is read back after it's made ([`marks_control`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -32,6 +35,7 @@ const RTM_GETQDISC: u16 = 38;
 const RTM_NEWTCLASS: u16 = 40;
 const RTM_GETTCLASS: u16 = 42;
 const RTM_NEWTFILTER: u16 = 44;
+const RTM_GETTFILTER: u16 = 46;
 /// `struct tcmsg`.
 const TCMSG_LEN: usize = 20;
 const TC_H_ROOT: u32 = 0xffff_ffff;
@@ -51,8 +55,13 @@ const TCA_CAKE_TIN_STATS_DROPPED_PACKETS: u16 = 4;
 const TCA_CAKE_TIN_STATS_BACKLOG_BYTES: u16 = 11;
 const TCA_HTB_PARMS: u16 = 1;
 const TCA_HTB_INIT: u16 = 2;
-const TCA_FW_CLASSID: u16 = 1;
-const TCA_FW_MASK: u16 = 5;
+const TCA_U32_CLASSID: u16 = 1;
+const TCA_U32_SEL: u16 = 5;
+const TCA_U32_MARK: u16 = 10;
+/// `struct tc_u32_sel` with no keys: `flags`, `offshift`, `nkeys`, then 13 more bytes.
+const U32_SEL_LEN: usize = 16;
+/// The selector ends the search: a match classifies the packet.
+const TC_U32_TERMINAL: u8 = 1;
 const ETH_P_ALL: u16 = 3;
 const TC_LINKLAYER_ETHERNET: u8 = 1;
 /// `TC_HTB_PROTOVER`.
@@ -277,7 +286,21 @@ fn set_htb(index: u32, rate_kbps: u32) -> io::Result<()> {
                 tracing::warn!(%error, index, "no fq_codel under Helios's HTB class");
             }
         }
-        request(RTM_NEWTFILTER, create, &filter_body(index))
+        request(RTM_NEWTFILTER, create, &filter_body(index))?;
+        let mut marked = false;
+        for datagram in dump_with(RTM_GETTFILTER, &tcmsg(index, 0, HANDLE_MAJOR << 16, 0))? {
+            for message in messages(&datagram)? {
+                marked |= message.kind == RTM_NEWTFILTER && marks_control(message.payload)?;
+            }
+        }
+        if marked {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the kernel's u32 filter can't match marks (no CONFIG_CLS_U32_MARK)",
+            ))
+        }
     };
     rest().inspect_err(|_| {
         let _ = Tc.remove(index);
@@ -417,20 +440,44 @@ fn leaf_body(index: u32, leaf: u32, class: u32) -> Vec<u8> {
     out
 }
 
-/// `fw`: mark [`CONTROL_MARK`] (in [`MARK_MASK`]) to Helios's class, any protocol.
+/// `u32`: mark [`CONTROL_MARK`] (in [`MARK_MASK`]) to Helios's class, any protocol. A
+/// selector with no keys and the terminal flag matches on the mark alone, like
+/// `tc filter add ... u32 match mark 4 0xff flowid 4845:4`; the kernel picks the handle.
 pub(crate) fn filter_body(index: u32) -> Vec<u8> {
     let info = (1 << 16) | u32::from(ETH_P_ALL.to_be());
-    let mut out = tcmsg(index, CONTROL_MARK, HANDLE_MAJOR << 16, info);
-    kind_attribute(&mut out, "fw");
+    let mut out = tcmsg(index, 0, HANDLE_MAJOR << 16, info);
+    kind_attribute(&mut out, "u32");
     let mut options = Vec::new();
     attribute(
         &mut options,
-        TCA_FW_CLASSID,
+        TCA_U32_CLASSID,
         &((HANDLE_MAJOR << 16) | HTB_CONTROL).to_ne_bytes(),
     );
-    attribute(&mut options, TCA_FW_MASK, &MARK_MASK.to_ne_bytes());
+    let mut selector = [0u8; U32_SEL_LEN];
+    selector[0] = TC_U32_TERMINAL;
+    attribute(&mut options, TCA_U32_SEL, &selector);
+    // `struct tc_u32_mark`: the value, the mask and the kernel's hit counter.
+    let mark = [CONTROL_MARK, MARK_MASK, 0].map(u32::to_ne_bytes).concat();
+    attribute(&mut options, TCA_U32_MARK, &mark);
     attribute(&mut out, TCA_OPTIONS, &options);
     out
+}
+
+/// Whether a filter (`RTM_NEWTFILTER`) is Helios's, read back with its mark: a `u32` filter to
+/// Helios's class that kept mark [`CONTROL_MARK`] in [`MARK_MASK`].
+pub(crate) fn marks_control(payload: &[u8]) -> io::Result<bool> {
+    let (_, attrs) = header(payload)?;
+    if find(&attrs, TCA_KIND).map(kind_of).as_deref() != Some("u32") {
+        return Ok(false);
+    }
+    let Some(options) = find(&attrs, TCA_OPTIONS) else {
+        return Ok(false);
+    };
+    let options = attributes(options)?;
+    let to_control = find(&options, TCA_U32_CLASSID).and_then(|v| u32_at(v, 0))
+        == Some((HANDLE_MAJOR << 16) | HTB_CONTROL);
+    let mark = find(&options, TCA_U32_MARK).map(|v| (u32_at(v, 0), u32_at(v, 4)));
+    Ok(to_control && mark == Some((Some(CONTROL_MARK), Some(MARK_MASK))))
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {

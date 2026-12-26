@@ -6,7 +6,7 @@ use serde_json::{Map, json};
 
 use super::kernel::{
     Class, ClassStats, Kind, Queue, QueueKernel, buffer_ticks, cake_body, filter_body, htb_body,
-    htb_classes, htb_queue, missing, parse_class, parse_root, tcmsg,
+    htb_classes, htb_queue, marks_control, missing, parse_class, parse_root, tcmsg,
 };
 use super::plan::{Change, changes, reconcile, remove};
 use super::{Rule, Source, check, effective, report, rule_for, rules_report, save, status};
@@ -385,10 +385,11 @@ fn htb_and_its_filter_carry_what_the_kernel_needs() {
     let filter = filter_body(2);
     assert_eq!(
         &filter[8..12],
-        &4u32.to_ne_bytes(),
-        "the handle is the mark"
+        &0u32.to_ne_bytes(),
+        "the kernel picks the handle"
     );
     assert_eq!(&filter[12..16], &0x4845_0000u32.to_ne_bytes());
+    assert_eq!(&filter[20..28], &[8, 0, 1, 0, b'u', b'3', b'2', 0]);
     let info = u32::from_ne_bytes(filter[16..20].try_into().unwrap());
     assert_eq!(info >> 16, 1, "priority");
     assert_eq!(
@@ -400,6 +401,24 @@ fn htb_and_its_filter_carry_what_the_kernel_needs() {
     assert_eq!(buffer_ticks(5000), 156_250);
     // At 100 kbit/s 10 ms is under 3200 bytes, so 3200 bytes: 256 ms.
     assert_eq!(buffer_ticks(100), 4_000_000);
+}
+
+#[test]
+fn the_u32_filter_counts_only_when_the_kernel_kept_its_mark() {
+    // The kernel answers a dump with the attributes it was given: the request reads back.
+    let filter = filter_body(2);
+    assert!(marks_control(&filter).unwrap());
+    // A kernel without CONFIG_CLS_U32_MARK leaves TCA_U32_MARK (12 bytes and its 4-byte
+    // header, last in the options) out of its answer.
+    let mut unmarked = filter[..filter.len() - 16].to_vec();
+    let options_len = u16::from_ne_bytes([unmarked[28], unmarked[29]]) - 16;
+    unmarked[28..30].copy_from_slice(&options_len.to_ne_bytes());
+    assert!(!marks_control(&unmarked).unwrap());
+    // u32's own hash table, or someone else's filter, isn't Helios's.
+    let mut other = filter.clone();
+    other[24..27].copy_from_slice(b"fw\0");
+    assert!(!marks_control(&other).unwrap());
+    assert!(marks_control(&[0; 4]).is_err());
 }
 
 #[test]
