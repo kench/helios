@@ -459,8 +459,14 @@ fn kind_of(value: &[u8]) -> String {
     String::from_utf8_lossy(&value[..end]).into_owned()
 }
 
+/// A `struct tcmsg`'s `(index, handle, parent)`.
+type Ids = (u32, u32, u32);
+
+/// A netlink message's attributes: `(type, payload)`.
+type Attributes<'a> = Vec<(u16, &'a [u8])>;
+
 /// The `(index, handle, parent)` of a `struct tcmsg`, and its attributes.
-fn header(payload: &[u8]) -> io::Result<((u32, u32, u32), Vec<(u16, &[u8])>)> {
+fn header(payload: &[u8]) -> io::Result<(Ids, Attributes<'_>)> {
     let fields = (u32_at(payload, 4), u32_at(payload, 8), u32_at(payload, 12));
     let (Some(index), Some(handle), Some(parent)) = fields else {
         return Err(invalid("tcmsg too short"));
