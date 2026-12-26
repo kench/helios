@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{Device, handle, update_args};
+use super::{Device, handle, shaping_args, update_args};
 use crate::mqtt::manager::MqttHandle;
 use crate::mqtt::shadow::ShadowHandle;
 use crate::router::{Outcome, PendingCommand, Router, Timing};
@@ -395,4 +395,23 @@ async fn sets_and_removes_wifi_networks_with_plain_passphrases() {
         ("wifi.remove", &json!({"ssid": "Cafe"}))
     );
     assert_eq!(call.await.unwrap().body, json!({"removed": true}));
+}
+
+#[test]
+fn shaping_rules_go_to_the_device_in_snake_case() {
+    let body = json!({"rules": [{"match": "enx*", "rateKbps": 5000}, {"match": "wwan0", "rateKbps": 4000}]});
+    assert_eq!(
+        shaping_args(&body).unwrap(),
+        json!([{"match": "enx*", "rate_kbps": 5000}, {"match": "wwan0", "rate_kbps": 4000}])
+    );
+    assert_eq!(shaping_args(&json!({"rules": []})).unwrap(), json!([]));
+    for bad in [
+        json!({}),
+        json!({"rules": {}}),
+        json!({"rules": ["enx*"]}),
+        json!({"rules": [{"match": "enx*"}]}),
+        json!({"rules": [{"match": "enx*", "rateKbps": 5000, "burst": 1}]}),
+    ] {
+        assert!(shaping_args(&bad).is_err(), "{bad}");
+    }
 }

@@ -15,6 +15,7 @@ pub mod egress;
 pub(crate) mod netlink;
 pub(crate) mod nl80211;
 pub(crate) mod routes;
+pub(crate) mod shaping;
 pub(crate) mod snapshot;
 pub(crate) mod wifi;
 
@@ -39,6 +40,7 @@ use netlink::{Kernel, Rtnetlink, Watch};
 #[cfg(test)]
 use nl80211::NoWireless;
 use nl80211::{Nl80211, Wireless};
+use shaping::kernel::{QueueKernel, Tc};
 use wifi::{Network, Passphrase, Refused, Store, StoreError};
 
 const MODULE: &str = "net";
@@ -61,8 +63,11 @@ pub struct NetSettings {
     /// Check each source-routed uplink's public IPv4 address with the bootstrap API's egress
     /// echo (LLD 3, section 3), when Helios has a bootstrap service.
     pub(crate) public_address_check: bool,
+    /// `[[modules.net.shaping]]`: uplink shaping's rules (LLD 3, section 11), in order, until
+    /// the Control API sets its own.
+    pub(crate) shaping: Vec<shaping::Rule>,
     /// Report only: refuse the commands that change the device's network (`wifi.set`,
-    /// `wifi.remove`), for a device whose network something else manages, such as a Synology
+    /// `wifi.remove`, `shaping.set`), for a device whose network something else manages, such as a Synology
     /// NAS (DSM). `wifi.list` still answers.
     pub(crate) read_only: bool,
 }
@@ -73,6 +78,7 @@ impl Default for NetSettings {
             enabled: true,
             exclude: vec!["veth*".into()],
             public_address_check: true,
+            shaping: Vec::new(),
             read_only: false,
         }
     }
@@ -93,6 +99,8 @@ impl NetSettings {
                 ));
             }
         }
+        shaping::check(&self.shaping)
+            .map_err(|problem| format!("modules.net.shaping: {problem}"))?;
         Ok(self.enabled.then_some(self))
     }
 
@@ -139,6 +147,12 @@ pub struct NetModule {
     /// Where the uplink view goes (kinds, metrics, public addresses), for the stream daemon's
     /// standby (section 3.5.1).
     uplink_view: Option<tokio::sync::watch::Sender<Value>>,
+    /// The uplinks' queues, for their shaping counters (section 11).
+    queues: Arc<dyn QueueKernel>,
+    /// Where the Control API's shaping rules are saved.
+    shaping_store: PathBuf,
+    /// What `helios net routes` last did to each uplink's queue.
+    shaping_status: PathBuf,
 }
 
 impl NetModule {
@@ -157,6 +171,9 @@ impl NetModule {
             identity: Some(identity),
             egress: None,
             uplink_view: None,
+            queues: Arc::new(Tc),
+            shaping_store: shaping::STORE.into(),
+            shaping_status: shaping::STATUS.into(),
         }
     }
 
@@ -191,7 +208,16 @@ impl NetModule {
             identity: None,
             egress: None,
             uplink_view: None,
+            queues: Arc::new(Tc),
+            shaping_store: wifi_dir.join("shaping.json"),
+            shaping_status: wifi_dir.join("shaping-status.json"),
         }
+    }
+
+    #[cfg(test)]
+    fn with_queues(mut self, queues: Arc<dyn QueueKernel>) -> Self {
+        self.queues = queues;
+        self
     }
 
     #[cfg(test)]
@@ -315,9 +341,21 @@ impl NetModule {
         let sysfs: PathBuf = ctx.sysfs.clone();
         let settings = self.settings.clone();
         let (store, status) = (self.wifi.clone(), self.wifi_status.clone());
-        let (snapshot, wifi) = tokio::task::spawn_blocking(move || {
-            current(kernel.as_ref(), wireless.as_ref(), &sysfs, &settings)
-                .map(|snapshot| (snapshot, wifi::report(&store, &status)))
+        let queues = Arc::clone(&self.queues);
+        let (shaping_store, shaping_status) =
+            (self.shaping_store.clone(), self.shaping_status.clone());
+        let (snapshot, wifi, shaping) = tokio::task::spawn_blocking(move || {
+            let tables = netlink::read(kernel.as_ref())?;
+            let mut snapshot = snapshot::build_with(&tables, &sysfs, &settings, wireless.as_ref());
+            let shaping = shaping_report(
+                &settings.shaping,
+                &shaping_store,
+                &shaping_status,
+                queues.as_ref(),
+                &tables,
+                &mut snapshot.interfaces,
+            );
+            Ok::<_, std::io::Error>((snapshot, wifi::report(&store, &status), shaping))
         })
         .await
         .map_err(|error| ModuleError(format!("reading the network tables: {error}")))?
@@ -337,7 +375,8 @@ impl NetModule {
                 changed
             });
         }
-        if let Some((reported, event)) = reporter.update(snapshot, wifi, SystemTime::now()) {
+        if let Some((reported, event)) = reporter.update(snapshot, wifi, shaping, SystemTime::now())
+        {
             ctx.shadows.report(MODULE, reported);
             if let Some(event) = event {
                 ctx.mqtt.publish_event(MODULE, "net.changed", event);
@@ -352,7 +391,9 @@ impl NetModule {
     async fn command(&self, mut pending: PendingCommand, reporter: &Reporter) -> bool {
         let args = std::mem::take(&mut pending.command.args);
         let name = std::mem::take(&mut pending.command.name);
-        if self.settings.read_only && matches!(name.as_str(), "wifi.set" | "wifi.remove") {
+        if self.settings.read_only
+            && matches!(name.as_str(), "wifi.set" | "wifi.remove" | "shaping.set")
+        {
             // The Control API passes UNKNOWN_COMMAND on as `unsupported`.
             pending.respond(Outcome::error(
                 codes::UNKNOWN_COMMAND,
@@ -367,6 +408,7 @@ impl NetModule {
             "wifi.set" => self.wifi_set(args, reporter).await,
             "wifi.remove" => self.wifi_remove(&args),
             "wifi.list" => (self.wifi_list(), false),
+            "shaping.set" => self.shaping_set(&args),
             other => (
                 Outcome::error(codes::UNKNOWN_COMMAND, format!("no command {other}")),
                 false,
@@ -469,6 +511,27 @@ impl NetModule {
         }
     }
 
+    /// `net.shaping.set {rules: {set: [...]} | {configured: {}}}`: saves the Control API's uplink
+    /// shaping rules, or removes them so `helios.toml`'s apply (section 11.10). `helios net
+    /// routes` sees the change within seconds. Answers the rules that now apply.
+    fn shaping_set(&self, args: &Value) -> (Outcome, bool) {
+        let rules = match shaping::parse_set(args) {
+            Ok(rules) => rules,
+            Err(message) => return (Outcome::error(codes::INVALID_MESSAGE, message), false),
+        };
+        if let Err(error) = shaping::save(&self.shaping_store, rules.as_deref()) {
+            tracing::warn!(%error, "the shaping rules can't be saved");
+            return (
+                Outcome::error(codes::INTERNAL, format!("the shaping rules: {error}")),
+                false,
+            );
+        }
+        let (rules, source) = shaping::effective(&self.settings.shaping, &self.shaping_store)
+            .unwrap_or_else(|_| (self.settings.shaping.clone(), shaping::Source::Config));
+        tracing::info!(rules = rules.len(), ?source, "uplink shaping rules set");
+        (Outcome::Ok(shaping::rules_report(&rules, source)), true)
+    }
+
     /// `net.wifi.list`: the networks, without passphrases.
     fn wifi_list(&self) -> Outcome {
         match self.wifi.load() {
@@ -491,6 +554,43 @@ fn invalid_args(message: &str) -> Outcome {
 fn store_failed(error: &std::io::Error) -> Outcome {
     tracing::warn!(%error, "the Wi-Fi store can't be read or written");
     Outcome::error(codes::INTERNAL, format!("the Wi-Fi store: {error}"))
+}
+
+/// The shaping rules that apply (`{rules, source}`), and each matched interface's `shaping` added
+/// to `interfaces` (not virtual ones, which `helios net routes` doesn't shape).
+fn shaping_report(
+    configured: &[shaping::Rule],
+    store: &std::path::Path,
+    status: &std::path::Path,
+    queues: &dyn QueueKernel,
+    tables: &netlink::Tables,
+    interfaces: &mut Map<String, Value>,
+) -> Value {
+    let (rules, source) = shaping::effective(configured, store).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the saved shaping rules can't be read; using helios.toml's");
+        (configured.to_vec(), shaping::Source::Config)
+    });
+    if !rules.is_empty() {
+        let current = queues.queues().unwrap_or_else(|error| {
+            tracing::warn!(%error, "can't read the uplinks' queues");
+            BTreeMap::new()
+        });
+        let applied = shaping::status(status);
+        for (name, interface) in interfaces.iter_mut() {
+            if interface["kind"] == "virtual" {
+                continue;
+            }
+            let queue = tables
+                .links
+                .iter()
+                .find(|link| link.name == *name)
+                .and_then(|link| current.get(&link.index));
+            if let Some(report) = shaping::report(&rules, name, queue, &applied) {
+                interface["shaping"] = report;
+            }
+        }
+    }
+    shaping::rules_report(&rules, source)
 }
 
 /// The listener thread: tells the module about each change, until the module stops listening
@@ -578,6 +678,7 @@ impl Reporter {
         &mut self,
         snapshot: snapshot::Snapshot,
         wifi: Value,
+        shaping: Value,
         now: SystemTime,
     ) -> Option<(Map<String, Value>, Option<Value>)> {
         if snapshot.truncated && !self.warned_truncated {
@@ -603,6 +704,7 @@ impl Reporter {
         reported.insert("interfaces".into(), Value::Object(interfaces));
         reported.insert("truncated".into(), json!(snapshot.truncated));
         reported.insert("wifi".into(), wifi);
+        reported.insert("shaping".into(), shaping);
         if self.last.as_ref() == Some(&reported) {
             return None;
         }
@@ -676,7 +778,11 @@ fn changes(old: &Map<String, Value>, new: &Map<String, Value>) -> Option<Value> 
         let mut fields: Vec<&String> = after
             .keys()
             .chain(before.keys().filter(|field| !after.contains_key(*field)))
-            .filter(|field| field.as_str() != "since" && before.get(*field) != after.get(*field))
+            // `since` follows `oper_state`, and shaping's counters move all the time.
+            .filter(|field| {
+                !matches!(field.as_str(), "since" | "shaping")
+                    && before.get(*field) != after.get(*field)
+            })
             .collect();
         fields.sort();
         if !fields.is_empty() {

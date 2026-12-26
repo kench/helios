@@ -150,6 +150,12 @@ pub(crate) async fn handle(
         }
         ("GET", ["wifi", "networks"]) => read(device, Read::ListWifi).await,
         ("GET", ["cameras"]) => read(device, Read::ListCameras).await,
+        ("GET", ["shaping"]) => read(device, Read::GetShaping).await,
+        ("PUT", ["shaping"]) => match shaping_args(body) {
+            Ok(rules) => shaping_set(device, json!({ "set": rules })).await,
+            Err(message) => Answer::error(400, "ValidationException", message),
+        },
+        ("DELETE", ["shaping"]) => shaping_set(device, json!({ "configured": {} })).await,
         ("POST", ["streams", stream, "start"]) => {
             stream_change(device, stream, "start", Map::new()).await
         }
@@ -434,6 +440,78 @@ async fn wifi_command(
                 body: json!({ "reason": reason, "message": message }),
             })
         }
+    }
+}
+
+/// PutUplinkShaping's rules as `net.shaping.set` takes them (snake_case); the device checks
+/// the values.
+pub(crate) fn shaping_args(body: &Value) -> Result<Value, String> {
+    let rules = body
+        .get("rules")
+        .and_then(Value::as_array)
+        .ok_or("rules is required, a list")?;
+    rules
+        .iter()
+        .map(|rule| {
+            let rule = rule.as_object().ok_or("each rule is {match, rateKbps}")?;
+            if let Some(extra) = rule
+                .keys()
+                .find(|k| !matches!(k.as_str(), "match" | "rateKbps"))
+            {
+                return Err(format!("unknown member rules.{extra}"));
+            }
+            match (rule.get("match"), rule.get("rateKbps")) {
+                (Some(pattern), Some(rate)) => Ok(json!({ "match": pattern, "rate_kbps": rate })),
+                _ => Err("each rule is {match, rateKbps}".to_owned()),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
+/// Runs `net.shaping.set` and answers as the cloud does: the rules that now apply, or
+/// ShapingRefused when the device can't take them.
+async fn shaping_set(device: &Device, rules: Value) -> Answer {
+    let outcome = device
+        .router
+        .dispatch(Command {
+            id: new_id(),
+            module: "net".into(),
+            name: "shaping.set".into(),
+            args: json!({ "rules": rules }),
+            deadline: None,
+            local: true,
+        })
+        .await;
+    match outcome {
+        Outcome::Ok(result) => {
+            let rules: Vec<Value> = result
+                .get("rules")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(reports::shaping_rule)
+                .collect();
+            let source = result
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("config");
+            Answer::ok(200, json!({ "rules": rules, "source": source }))
+        }
+        Outcome::Err { code, message } => match code.as_str() {
+            codes::INVALID_MESSAGE => Answer::error(400, "ValidationException", message),
+            codes::UNKNOWN_COMMAND | codes::MODULE_UNAVAILABLE => Answer {
+                status: 409,
+                error: Some("ShapingRefused"),
+                body: json!({ "reason": "unsupported", "message": message }),
+            },
+            codes::TIMEOUT => Answer::error(
+                504,
+                "DeviceUnreachable",
+                "The net module didn't answer in time.",
+            ),
+            _ => Answer::error(500, "InternalError", "The change failed on the device."),
+        },
     }
 }
 

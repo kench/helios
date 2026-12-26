@@ -237,6 +237,7 @@ The network interfaces, read-only over rtnetlink. Needs no extra permissions and
 | Routing | `source_route`: `{table, rule}` when `helios-routes` gives the interface its own table; `rule` is true once each address has its `from` rule |
 | Public address | `public_ipv4`: `{address, checked_at}`, from the bootstrap API's egress echo, for each interface with `rule: true` (`public_address_check`) |
 | Wi-Fi | `wifi`: `ssid`, `bssid`, `frequency_mhz`, `signal_dbm` (in 5 dB steps), from nl80211 |
+| Shaping | `shaping`, on each interface a rule matches: `rate_kbps`, `state` (`applied`, `foreign_qdisc`, `failed` with `error`), `queue` (`cake`, `htb`), and `control` and `stream`'s `sent_bytes`, `backlog_bytes`, `drops` |
 
 - **Public address checks:** at start, when the uplink's address or route changes, and about
   every 15 minutes. After a failure, the last address stays, with `error` and `failed_at`.
@@ -266,6 +267,25 @@ The network interfaces, read-only over rtnetlink. Needs no extra permissions and
   fails with `SECRET_UNREADABLE`.
 
 Passphrases are never logged or reported.
+
+### Uplink shaping (LLD 3, 11)
+
+A full uplink queues in the modem or router, where everything waits behind the stream, so
+commands time out. Shaping each uplink a little below its real upload rate keeps the queue on
+the board, where Helios's own traffic goes first.
+
+- **Rules:** in order, the first matching an interface applies: `[[modules.net.shaping]]` in
+  `helios.toml` (`match`, `rate_kbps`), or the Control API's (`PutUplinkShaping`, as
+  `net.shaping.set`), saved in `/var/lib/helios/net/shaping.json` until `ResetUplinkShaping`.
+  The shadow's top-level `shaping` is `{rules, source}` (`config` or `control`).
+- **Queues:** `helios-routes.service` puts CAKE (`diffserv4`, the tin chosen by the firewall
+  mark) on each matching uplink, or HTB with fq_codel where the kernel has no CAKE, as root
+  qdisc `4845:`. A root qdisc someone else added is left alone (`foreign_qdisc`). It checks the
+  saved rules every 5 s and takes its queues off when it stops.
+- **Classes:** `dist/nftables/helios.nft` marks everything the `helios` user sends with 4 (the
+  low byte); the streams, as `helios-stream`, are unmarked. Only what leaves is shaped.
+- **Locally:** `helios net routes --once` prints each matched uplink's state. `tests/net.rs`
+  checks both queues against a real kernel in CI (as root, in a network namespace).
 
 ## gps
 

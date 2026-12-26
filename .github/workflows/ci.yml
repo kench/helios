@@ -173,3 +173,50 @@ jobs:
             lcov.info
             coverage/html
           if-no-files-found: warn
+
+  # Uplink shaping and source routing against a real kernel (LLD 3, sections 5 and 11): GitHub's
+  # runners don't allow unprivileged user namespaces, so tests/net.rs runs its namespaces as root
+  # here (HELIOS_TEST_SUDO). Both queues must work: CAKE, and the HTB fallback.
+  netns:
+    name: Network namespace
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: netns-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: netns-${{ runner.os }}-
+
+      - name: Load the queues
+        run: |
+          uname -r
+          if ! sudo modprobe sch_cake; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_cake
+          fi
+          sudo modprobe -a sch_htb sch_fq_codel cls_fw
+          lsmod | grep -E '^(sch|cls)_'
+
+      - name: Check the firewall rules
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin helios
+          sudo nft -c -f dist/nftables/helios.nft
+
+      - name: Test in network namespaces, as root
+        env:
+          HELIOS_TEST_SUDO: "1"
+        run: cargo test --locked --features module-net --test net -- --nocapture

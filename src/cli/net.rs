@@ -8,6 +8,7 @@ use serde_json::json;
 
 use crate::modules::net::netlink::{Kernel, Rtnetlink};
 use crate::modules::net::nl80211::{Nl80211, Wireless};
+use crate::modules::net::shaping::kernel::{Kind, Tc};
 use crate::modules::net::{NetSettings, current};
 
 #[derive(Debug, clap::Subcommand)]
@@ -17,8 +18,8 @@ pub(super) enum Command {
     List,
     /// Keep source routing for bonded uplinks (LLD 3, section 5): a table and a rule per
     /// interface with an IPv4 default route, so traffic from each address leaves through its own
-    /// interface. helios-routes.service runs this with CAP_NET_ADMIN; it removes what it added
-    /// when it stops.
+    /// interface, and uplink shaping's queues (section 11). helios-routes.service runs this with
+    /// CAP_NET_ADMIN; it removes what it added when it stops.
     Routes {
         /// Reconcile once and exit (print what changed), instead of following changes.
         #[arg(long, conflicts_with = "remove")]
@@ -29,7 +30,28 @@ pub(super) enum Command {
         /// Where to look for interfaces' devices (virtual interfaces have none).
         #[arg(long, default_value = "/sys", hide = true)]
         sysfs: std::path::PathBuf,
+        /// The queue for shaping: CAKE, falling back to HTB (`auto`), or only one of them.
+        #[arg(long, value_enum, default_value = "auto", hide = true)]
+        queue: Queue,
     },
+}
+
+/// `--queue`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum Queue {
+    Auto,
+    Cake,
+    Htb,
+}
+
+impl Queue {
+    fn kinds(self) -> &'static [Kind] {
+        match self {
+            Self::Auto => &[Kind::Cake, Kind::Htb],
+            Self::Cake => &[Kind::Cake],
+            Self::Htb => &[Kind::Htb],
+        }
+    }
 }
 
 pub(super) fn run(
@@ -37,7 +59,7 @@ pub(super) fn run(
     config: &Path,
     output: &mut dyn Write,
 ) -> Result<(), super::Failure> {
-    use crate::modules::net::routes;
+    use crate::modules::net::{routes, shaping};
     match command {
         Command::List => {
             list(&Rtnetlink, &Nl80211, Path::new("/sys"), output)?;
@@ -47,11 +69,15 @@ pub(super) fn run(
             once,
             remove,
             sysfs,
+            queue,
         } => {
             let settings = routes::settings(config).map_err(super::Failure::config)?;
             if remove {
+                let shaped = shaping::plan::remove(&Tc)?;
+                writeln!(output, "removed {} queues", shaped.applied.len())?;
                 let outcome = routes::remove(&routes::kernel::Netlink)?;
                 writeln!(output, "removed {} rules and routes", outcome.applied.len())?;
+                refused_queue(&shaped)?;
                 return refused(&outcome);
             }
             if once {
@@ -61,11 +87,39 @@ pub(super) fn run(
                     writeln!(output, "{} table {}", uplink.name, uplink.table())?;
                 }
                 writeln!(output, "{} changes", outcome.applied.len())?;
+                let shaper = routes::Shaping {
+                    queues: &Tc,
+                    configured: &settings.shaping,
+                    store: Path::new(shaping::STORE),
+                    kinds: queue.kinds(),
+                };
+                let shaped = routes::shape(&Rtnetlink, &shaper, &skip)?;
+                writeln!(output, "{} queue changes", shaped.applied.len())?;
+                for (name, applied) in &shaped.status {
+                    match &applied.error {
+                        Some(error) => writeln!(output, "{name} {}: {error}", applied.state)?,
+                        None => writeln!(output, "{name} {}", applied.state)?,
+                    }
+                }
+                refused_queue(&shaped)?;
                 return refused(&outcome);
             }
-            routes::run(&settings, &sysfs)?;
+            routes::run(&settings, &sysfs, queue.kinds())?;
             Ok(())
         }
+    }
+}
+
+/// A shaping reconcile's refused changes as a failure.
+fn refused_queue(
+    outcome: &crate::modules::net::shaping::plan::Outcome,
+) -> Result<(), super::Failure> {
+    match outcome.failed.first() {
+        None => Ok(()),
+        Some((change, error)) => Err(super::Failure::error(format!(
+            "{} queue changes refused, the first {change:?}: {error}",
+            outcome.failed.len()
+        ))),
     }
 }
 

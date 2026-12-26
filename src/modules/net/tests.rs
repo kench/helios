@@ -485,6 +485,7 @@ fn settings_check_patterns() {
             exclude: vec![bad.into()],
             public_address_check: true,
             read_only: false,
+            shaping: Vec::new(),
         };
         assert!(settings.check().is_err(), "{bad:?}");
     }
@@ -508,20 +509,20 @@ fn since_moves_only_with_the_operating_state() {
     let later = start + Duration::from_secs(60);
     let up = json!({"eth0": {"oper_state": "up", "mtu": 1500}});
     let (first, event) = reporter
-        .update(snapshot(up.clone(), false), json!({}), start)
+        .update(snapshot(up.clone(), false), json!({}), json!({}), start)
         .unwrap();
     assert!(event.is_none(), "no event for the first report");
     let since = first["interfaces"]["eth0"]["since"].clone();
     assert!(since.as_str().unwrap().starts_with("2026-11-18T"));
     assert!(
         reporter
-            .update(snapshot(up, false), json!({}), later)
+            .update(snapshot(up, false), json!({}), json!({}), later)
             .is_none(),
         "nothing changed"
     );
     let bigger = json!({"eth0": {"oper_state": "up", "mtu": 9000}});
     let (second, event) = reporter
-        .update(snapshot(bigger, false), json!({}), later)
+        .update(snapshot(bigger, false), json!({}), json!({}), later)
         .unwrap();
     assert_eq!(second["interfaces"]["eth0"]["since"], since);
     assert_eq!(
@@ -530,7 +531,7 @@ fn since_moves_only_with_the_operating_state() {
     );
     let down = json!({"eth0": {"oper_state": "down", "mtu": 9000}});
     let (third, _) = reporter
-        .update(snapshot(down, true), json!({}), later)
+        .update(snapshot(down, true), json!({}), json!({}), later)
         .unwrap();
     assert_ne!(third["interfaces"]["eth0"]["since"], since);
     assert_eq!(third["truncated"], true);
@@ -962,6 +963,13 @@ async fn read_only_refuses_wifi_changes_but_still_reports() {
     assert_eq!(error_code(&set), "UNKNOWN_COMMAND");
     let removed = ask(&commands, "wifi.remove", json!({"ssid": "Cafe"})).await;
     assert_eq!(error_code(&removed), "UNKNOWN_COMMAND");
+    let shaped = ask(
+        &commands,
+        "shaping.set",
+        json!({"rules": {"set": [{"match": "*", "rate_kbps": 3000}]}}),
+    )
+    .await;
+    assert_eq!(error_code(&shaped), "UNKNOWN_COMMAND");
     let listed = ask(&commands, "wifi.list", json!({})).await;
     assert_eq!(listed, crate::router::Outcome::Ok(json!({"networks": []})));
     assert!(
@@ -1174,7 +1182,7 @@ fn the_signal_moves_in_steps() {
             "ssid": "Home", "bssid": bssid, "signal_dbm": signal,
         }}});
         reporter
-            .update(snapshot(interfaces, false), json!({}), now)
+            .update(snapshot(interfaces, false), json!({}), json!({}), now)
             .map(|(reported, _)| reported["interfaces"]["wlan0"]["wifi"]["signal_dbm"].clone())
     };
     let ap = "8a:78:48:fe:86:5a";
@@ -1242,4 +1250,103 @@ fn the_uplink_view_leaves_out_a_failing_public_address() {
             "wlan0": {"kind": "wifi", "metric": null, "public_ipv4": null},
         }})
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reports_uplink_shaping_and_sets_its_rules() {
+    use super::shaping::kernel::{ClassStats, Kind, Queue, QueueKernel};
+    use super::shaping::tests::{Fake, rule};
+    let sysfs = board_sysfs();
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, _changes) = FakeKernel::new(board_tables());
+    let applied = Queue::Ours {
+        kind: Some(Kind::Cake),
+        rate_kbps: Some(5000),
+        control: ClassStats {
+            sent_bytes: 100,
+            backlog_bytes: 0,
+            drops: 0,
+        },
+        stream: ClassStats {
+            sent_bytes: 9000,
+            backlog_bytes: 1500,
+            drops: 3,
+        },
+    };
+    let queues = Arc::new(Fake::new(
+        true,
+        true,
+        std::collections::BTreeMap::from([(3, applied)]),
+    ));
+    let settings = NetSettings {
+        shaping: vec![rule("enP4*", 5000)],
+        ..NetSettings::default()
+    };
+    let module = NetModule::with_kernel(settings, kernel, dir.path())
+        .with_queues(Arc::clone(&queues) as Arc<dyn QueueKernel>);
+    let (mut ctx, mut reports, _requests) = context(sysfs.path());
+    let (commands, receiver) = mpsc::channel(1);
+    ctx.commands = receiver;
+    let cancel = ctx.cancel.clone();
+    let running = tokio::spawn(async move { module.run(ctx).await });
+
+    let first = next_report(&mut reports).await;
+    assert_eq!(
+        first["shaping"],
+        json!({"rules": [{"match": "enP4*", "rate_kbps": 5000}], "source": "config"})
+    );
+    assert_eq!(
+        first["interfaces"]["enP4p65s0"]["shaping"],
+        json!({
+            "rate_kbps": 5000, "state": "applied", "queue": "cake",
+            "control": {"sent_bytes": 100, "backlog_bytes": 0, "drops": 0},
+            "stream": {"sent_bytes": 9000, "backlog_bytes": 1500, "drops": 3},
+        })
+    );
+    assert!(first["interfaces"]["wwan0"].get("shaping").is_none());
+
+    let outcome = ask(
+        &commands,
+        "shaping.set",
+        json!({"rules": {"set": [{"match": "wwan0", "rate_kbps": 4000}]}}),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        crate::router::Outcome::Ok(json!({
+            "rules": [{"match": "wwan0", "rate_kbps": 4000}], "source": "control",
+        }))
+    );
+    let second = next_report(&mut reports).await;
+    assert_eq!(second["shaping"]["source"], "control");
+    assert_eq!(second["interfaces"]["wwan0"]["shaping"]["state"], "failed");
+    assert!(second["interfaces"]["enP4p65s0"].get("shaping").is_none());
+
+    let outcome = ask(
+        &commands,
+        "shaping.set",
+        json!({"rules": {"set": [{"match": "wwan0", "rate_kbps": 99}]}}),
+    )
+    .await;
+    assert_eq!(error_code(&outcome), "INVALID_MESSAGE");
+
+    let outcome = ask(
+        &commands,
+        "shaping.set",
+        json!({"rules": {"configured": {}}}),
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        crate::router::Outcome::Ok(json!({
+            "rules": [{"match": "enP4*", "rate_kbps": 5000}], "source": "config",
+        }))
+    );
+    let third = next_report(&mut reports).await;
+    assert_eq!(third["shaping"]["source"], "config");
+    assert!(!dir.path().join("shaping.json").exists());
+
+    drop(commands);
+    cancel.cancel();
+    assert_eq!(running.await.unwrap(), Ok(()));
 }

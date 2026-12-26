@@ -36,6 +36,7 @@ fn read_of(request: &Value) -> Read {
         "/location" => Read::GetLocation,
         "/wifi/networks" => Read::ListWifi,
         "/cameras" => Read::ListCameras,
+        "/shaping" => Read::GetShaping,
         other => panic!("no read for {other}"),
     }
 }
