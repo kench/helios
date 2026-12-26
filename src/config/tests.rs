@@ -909,4 +909,10 @@ fn the_synology_template_loads() {
         config.ptz.expect("ptz is enabled").store,
         Path::new("/var/packages/helios/var/ptz/cameras.json")
     );
+    #[cfg(feature = "module-net")]
+    {
+        let net = config.net.expect("net is enabled");
+        assert!(net.read_only, "DSM manages a NAS's network");
+        assert!(net.excludes("docker0"));
+    }
 }
