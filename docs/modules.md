@@ -289,6 +289,8 @@ the board, where Helios's own traffic goes first.
     with no raise.
   - **Raise:** low delay with the link busy (75% of the rate) or Helios's queue dropping
     doubles the rate each second until the first cut (fast start), then adds 5% a second.
+    Below the start rate, low delay alone adds 5% a second, up to the start: srtla_send moves
+    the stream off a link that's been cut, so it might never look busy again.
   - **Idle:** 30 s under 50% drifts it back to the start rate, and fast start begins again.
   - **Start:** `rate_kbps`, or (`start_from_stream`, or no rate) the rate at which the encoder
     cap leaves the streams bonding the uplink their full bitrate: their bitrate and audio

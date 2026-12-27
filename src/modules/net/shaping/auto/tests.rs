@@ -152,6 +152,26 @@ fn a_streams_bitrate_after_the_signal_still_moves_the_start_in_fast_start() {
 }
 
 #[test]
+fn a_quiet_link_climbs_back_to_the_start_after_a_cut() {
+    // The Raspberry Pi's eth0, bonded with wlan0: cut to its minimum in the first seconds, then
+    // srtla_send sent it only part of the stream, so it never looked busy (50 to 75% of its
+    // rate) and stayed at 500 kbit/s with no delay.
+    let mut controller = Controller::new(&automatic(Some(3000)), None);
+    let start = Instant::now();
+    let mut link = Link1::new(300.0, 6000.0);
+    let cut = run(&mut controller, &mut link, start, 0, 10);
+    assert_eq!(*cut.last().expect("rates"), 500, "{cut:?}");
+    assert_eq!(controller.status().phase, Phase::Tracking);
+    // The link is fine again, and srtla_send gives it 350 kbit/s.
+    link.capacity = 5000.0;
+    link.offered = 350.0;
+    link.modem_kbit = 0.0;
+    let back = run(&mut controller, &mut link, start, 10, 120);
+    assert!(back.iter().all(|rate| *rate <= 3000), "{back:?}");
+    assert_eq!(*back.last().expect("rates"), 3000, "{back:?}");
+}
+
+#[test]
 fn fast_start_finds_a_link_well_above_the_start() {
     // A 20 Mbit/s link, 12 Mbit/s offered, starting at 1000.
     let mut controller = Controller::new(&automatic(Some(1000)), None);
