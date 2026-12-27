@@ -12,7 +12,9 @@
 //!   cutting again would undershoot it. Low delay with the
 //!   link busy (above 75% of the rate) or Helios's queue dropping raises it, doubling each second
 //!   until the first cut (fast start), 5% a second after; 30 s with the link idle (under 50%)
-//!   drifts it back to the start rate and fast start begins again.
+//!   drifts it back to the start rate and fast start begins again. Below the start rate, low
+//!   delay alone raises a tracking link 5% a second, up to the start: srtla_send moves the
+//!   stream off a link that's been cut, so the link might never look busy again.
 //! - The start: the rule's rate, or (`start_from_stream`, or no rate in `helios.toml`) the rate
 //!   at which the stream daemon's encoder cap leaves the streams using the uplink their full
 //!   bitrate: what they send with their audio, divided by the cap's 85%.
@@ -266,13 +268,24 @@ impl Controller {
         }
         self.idle_since = None;
         let held = self.hold_until.is_some_and(|until| now < until);
-        if !held && delay < threshold / 2.0 && (load > 0.75 || dropped) {
+        let busy = load > 0.75 || dropped;
+        // A link srtla_send has moved the stream off after a cut: quiet, so it would stay at the
+        // cut rate while the other links carry the stream.
+        let below_start = self.phase == Phase::Tracking && self.rate < self.start;
+        if !held && delay < threshold / 2.0 && (busy || below_start) {
             let raised = match self.phase {
                 Phase::FastStart => rate * 2.0_f64.powf(elapsed.min(1.0)),
                 Phase::Tracking => rate * (1.0 + 0.05 * elapsed.min(1.0)),
             };
             // Always at least 1 kbit/s up, so slow raises at low rates still move.
-            self.rate = self.clamp(raised.max(rate + 1.0));
+            let raised = raised.max(rate + 1.0);
+            // Low delay alone goes no further than the start.
+            let raised = if busy {
+                raised
+            } else {
+                raised.min(f64::from(self.start))
+            };
+            self.rate = self.clamp(raised);
         }
         self.rate
     }
