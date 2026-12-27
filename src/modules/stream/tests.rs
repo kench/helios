@@ -1641,6 +1641,10 @@ async fn an_srtla_output_runs_its_sender_first_and_follows_its_uplinks() {
         uplinks["stream_kbps"]["eth1"],
         uplinks["stream_kbps"]["wlan0"]
     );
+    assert_eq!(
+        uplinks["stream_kbps"]["eth1"], 6128,
+        "the profile's 6000 and 128 of AAC"
+    );
     assert!(uplinks["at"].is_u64());
 
     // An uplink loses its address: the IP file is rewritten and the sender reloaded.

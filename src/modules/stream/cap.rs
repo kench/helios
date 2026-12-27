@@ -91,8 +91,10 @@ impl Follow {
         let since_move =
             |after: Duration| moved_at.is_none_or(|at| now.duration_since(at) >= after);
         let decision = if reloads {
-            // Smaller moves than 5% aren't worth a reload.
-            (from.abs_diff(to) * 20 >= from && since_move(RELOAD_EVERY)).then_some(target)
+            // Smaller moves than 5% aren't worth a reload, but going back to no cap always is:
+            // else a cap just below the bitrate would stay for good.
+            ((target.is_none() || from.abs_diff(to) * 20 >= from) && since_move(RELOAD_EVERY))
+                .then_some(target)
         } else if to * 100 <= from * 85 {
             let since = self.since(true, now);
             (now.duration_since(since) >= FFMPEG_DOWN_AFTER).then_some(target)
@@ -202,8 +204,18 @@ mod tests {
             follow.decide(Some(4000), Some(3000), 6000, true, later),
             Some(Some(3000))
         );
-        // Back to none: the stream's own bitrate.
-        let then = now + Duration::from_secs(4);
+        // Back to none: the stream's own bitrate, however close the cap was to it.
+        let close = now + Duration::from_secs(3);
+        assert_eq!(
+            follow.decide(Some(5900), Some(5800), 6000, true, close),
+            None,
+            "under 5%"
+        );
+        assert_eq!(
+            follow.decide(Some(5900), None, 6000, true, close),
+            Some(None)
+        );
+        let then = now + Duration::from_secs(5);
         assert_eq!(
             follow.decide(Some(3000), None, 6000, true, then),
             Some(None)
