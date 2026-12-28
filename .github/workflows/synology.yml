@@ -165,7 +165,7 @@ jobs:
           jq empty dist/synology/conf/privilege dist/synology/conf/resource
 
       - name: Download the binary and bundles
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: "*-synology-x86_64"
           path: artifacts
