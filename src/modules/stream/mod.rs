@@ -12,7 +12,8 @@
 //! backoff when it exits or stalls, and stops it when the input goes or the stream is stopped.
 //!
 //! Events on `helios/<thing>/evt/stream`: `stream.connected` (the source became ready),
-//! `stream.live`, `stream.disconnected` (with a reason) and, while live, `stream.stats`.
+//! `stream.live`, `stream.disconnected` (with a reason) and, while live, `stream.metrics` (LLD 15:
+//! a window of the stream's figures every `metrics_interval_s`; [`metrics`]).
 //! Commands: `stream.start`, `stream.stop`, `stream.update` (any settings, whole or not at all;
 //! [`update`]) and `stream.status`. `start`, `stop` and `update` answer `{"status": ...}`.
 
@@ -27,6 +28,7 @@ mod e2e;
 mod encoder;
 mod ffmpeg;
 mod inputs;
+mod metrics;
 mod process;
 mod recording;
 mod rtmp;
@@ -82,6 +84,11 @@ const STABLE_RUN: Duration = Duration::from_secs(300);
 const LOG_LINES: usize = 20;
 /// At most this many `stream.connected` events per stream a minute (a flapping source).
 const FLAP_LIMIT: usize = 20;
+/// How often `uplinks.json` is written and the shaping cap followed while no sender reports
+/// (each sender's statistics do both every second).
+const UPLINKS_REFRESH: Duration = Duration::from_secs(30);
+/// How often a live stream's figures are sampled for `stream.metrics`.
+const METRICS_SAMPLE: Duration = Duration::from_secs(1);
 /// Encoder figures go to the shadow at most this often.
 const ENCODER_REPORT: Duration = Duration::from_secs(60);
 /// A publish the hook accepted this recently stays even if the statistics page doesn't show it
@@ -347,6 +354,8 @@ struct Entry {
     unusable: Option<String>,
     lines: VecDeque<String>,
     progress: Option<Progress>,
+    /// The live session's `stream.metrics` (LLD 15), from going live to stopping.
+    metrics: Option<metrics::Session>,
 }
 
 impl Entry {
@@ -518,6 +527,8 @@ struct Streams<'a> {
     disk_checking: bool,
     disk_tx: mpsc::UnboundedSender<recording::Disk>,
     disk_rx: mpsc::UnboundedReceiver<recording::Disk>,
+    /// `helios net routes`' status as last read, by interface: the shaping rates.
+    shaping: Map<String, Value>,
 }
 
 impl<'a> Streams<'a> {
@@ -562,6 +573,7 @@ impl<'a> Streams<'a> {
                 unusable: None,
                 lines: VecDeque::new(),
                 progress: None,
+                metrics: None,
             })
             .collect();
         let (stats_tx, sender_stats) = mpsc::unbounded_channel();
@@ -592,6 +604,7 @@ impl<'a> Streams<'a> {
             disk_checking: false,
             disk_tx,
             disk_rx,
+            shaping: Map::new(),
         }
     }
 
@@ -881,6 +894,7 @@ impl<'a> Streams<'a> {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        self.shaping.clone_from(&status);
         for index in 0..self.entries.len() {
             let entry = &self.entries[index];
             if !entry.desired_live {
@@ -1008,8 +1022,10 @@ impl<'a> Streams<'a> {
             self.encoders = Some(encoders);
         }
         let mut snapshot = module.usb.snapshot();
-        let mut stats = tokio::time::interval(settings.stats_interval());
-        stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut refresh = tokio::time::interval(UPLINKS_REFRESH);
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut sample = tokio::time::interval(METRICS_SAMPLE);
+        sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut commands_open = true;
         let (ingest_tx, mut ingest_rx) = mpsc::unbounded_channel();
         let ingest_cancel = ctx.cancel.child_token();
@@ -1044,8 +1060,10 @@ impl<'a> Streams<'a> {
             for index in 0..self.entries.len() {
                 self.reconcile(index, &devices, now, &ctx);
             }
+            self.follow_sessions(now, &ctx);
             self.report(&ctx);
             let wake = self.next_wake(now);
+            let sampling = self.entries.iter().any(|entry| entry.metrics.is_some());
             tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => break,
@@ -1072,11 +1090,11 @@ impl<'a> Streams<'a> {
                     self.write_uplinks();
                     self.follow_shaping(Instant::now());
                 }
-                _ = stats.tick() => {
-                    self.stats(&ctx);
+                _ = refresh.tick() => {
                     self.write_uplinks();
                     self.follow_shaping(Instant::now());
                 }
+                _ = sample.tick(), if sampling => self.sample_metrics(Instant::now(), &ctx),
                 () = tokio::time::sleep_until(wake) => {}
             }
         }
@@ -1721,19 +1739,120 @@ impl<'a> Streams<'a> {
         }
     }
 
-    fn stats(&self, ctx: &ModuleContext) {
-        for entry in self
-            .entries
-            .iter()
-            .filter(|e| e.state == State::Live && !e.quiet)
-        {
-            let outputs = self.senders.report(Instant::now(), false);
-            let payload = json!({
-                "stream_id": entry.id, "encoder": entry.encoder(),
-                "bitrate_kbps": entry.bitrate_kbps, "output": entry.config.output,
-                "link_stats": outputs.get(&entry.config.output),
-            });
-            ctx.mqtt.publish_event(MODULE, "stream.stats", payload);
+    /// Starts a live stream's metrics session, and ends one (with its final window) when the
+    /// stream stops, loses its input or fails. Reconnecting and starting again inside a live
+    /// stream keep the session.
+    fn follow_sessions(&mut self, now: Instant, ctx: &ModuleContext) {
+        if !self.module.settings.metrics {
+            return;
+        }
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            let ended = matches!(
+                entry.state,
+                State::Stopped | State::WaitingForInput | State::Failed
+            );
+            if entry.metrics.is_none() && entry.state == State::Live {
+                let session = metrics::Session::new(&entry.id, now, SystemTime::now());
+                self.entries[index].metrics = Some(session);
+            } else if ended && entry.metrics.is_some() {
+                let output = self.metrics_output(entry, now);
+                let entry = &mut self.entries[index];
+                if let Some(mut session) = entry.metrics.take() {
+                    let event = session.flush(now, SystemTime::now(), output, true);
+                    publish_metrics(ctx, &event);
+                }
+            }
+        }
+    }
+
+    /// Samples every live session's figures (once a second), and sends the windows that are due.
+    fn sample_metrics(&mut self, now: Instant, ctx: &ModuleContext) {
+        let interval = self.module.settings.metrics_interval();
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            if entry.metrics.is_none() {
+                continue;
+            }
+            let output = self.metrics_sample(entry, &ctx.sysfs);
+            let info = self.metrics_output(entry, now);
+            let entry = &mut self.entries[index];
+            let encoder = entry
+                .job
+                .as_ref()
+                .map(|running| (running.backend.name(), entry.progress.as_ref()));
+            let sample = metrics::Sample {
+                encoder,
+                source_kbps: entry.source_kbps.map(f64::from),
+                output,
+            };
+            let Some(session) = entry.metrics.as_mut() else {
+                continue;
+            };
+            session.add(&sample);
+            if session.due(now, interval) {
+                let event = session.flush(now, SystemTime::now(), info, false);
+                publish_metrics(ctx, &event);
+            }
+        }
+    }
+
+    /// A stream's srtla output's figures for one sample, with each link's kind, Wi-Fi signal,
+    /// shaping rate and the interface's kernel counters.
+    fn metrics_sample(
+        &self,
+        entry: &Entry,
+        sysfs: &std::path::Path,
+    ) -> Option<metrics::OutputSample> {
+        let mut sample = self.senders.sample(&entry.config.output)?;
+        let view = self.module.uplinks.borrow();
+        for link in &mut sample.links {
+            let uplink = view.get(&link.interface);
+            link.kind = uplink.map_or_else(|| "other".to_owned(), |uplink| uplink.kind.clone());
+            link.wifi_signal_dbm = uplink
+                .filter(|uplink| uplink.kind == "wifi")
+                .and_then(|uplink| uplink.signal_dbm);
+            link.shaping_rate_kbps = self
+                .shaping
+                .get(&link.interface)
+                .filter(|status| status.get("state").and_then(Value::as_str) == Some("applied"))
+                .and_then(|status| status.get("rate_kbps")?.as_u64())
+                .and_then(|kbps| u32::try_from(kbps).ok());
+            link.tx_bytes = interface_counter(sysfs, &link.interface, "tx_bytes");
+            link.tx_dropped = interface_counter(sysfs, &link.interface, "tx_dropped");
+        }
+        Some(sample)
+    }
+
+    /// The output a stream sends to, for `stream.metrics`: a stream's own destination is
+    /// `destination` (its output's name, `stream:<id>`, isn't a valid output ID there).
+    fn metrics_output(&self, entry: &Entry, now: Instant) -> metrics::OutputInfo {
+        let name = &entry.config.output;
+        let id = if entry.destination.is_some() {
+            "destination".to_owned()
+        } else {
+            name.clone()
+        };
+        if self.senders.port(name).is_some() {
+            let state = match self.senders.state(name, now) {
+                srtla::OutputState::Stopped => "down",
+                state => state.as_str(),
+            };
+            return metrics::OutputInfo {
+                id,
+                transport: "srtla",
+                state,
+            };
+        }
+        let state = match entry.state {
+            State::Live => "up",
+            State::Starting => "starting",
+            _ => "down",
+        };
+        metrics::OutputInfo {
+            id,
+            transport: "srt",
+            state,
         }
     }
 
@@ -1852,12 +1971,35 @@ impl<'a> Streams<'a> {
             self.disconnect(index, "stopped", ctx);
             self.entries[index].set_state(State::Stopped);
         }
+        self.follow_sessions(Instant::now(), ctx);
         for task in self.stopping.drain(..) {
             let _ = task.await;
         }
         self.senders.shutdown().await;
         self.report(ctx);
     }
+}
+
+/// Publishes a `stream.metrics` window.
+fn publish_metrics(ctx: &ModuleContext, event: &metrics::StreamMetricsEvent) {
+    match serde_json::to_value(event) {
+        Ok(payload) => ctx.mqtt.publish_event(MODULE, metrics::EVENT, payload),
+        Err(error) => tracing::warn!(%error, "can't encode stream.metrics"),
+    }
+}
+
+/// An interface's kernel counter (`<sysfs>/class/net/<interface>/statistics/<name>`), if it
+/// reads.
+fn interface_counter(sysfs: &std::path::Path, interface: &str, name: &str) -> Option<u64> {
+    if interface.is_empty() || interface.contains('/') || interface.starts_with('.') {
+        return None;
+    }
+    let path = sysfs
+        .join("class/net")
+        .join(interface)
+        .join("statistics")
+        .join(name);
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 /// Writes a job's files (a GStreamer encoder's pipeline and bitrate range), each replaced in

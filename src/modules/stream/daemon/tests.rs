@@ -132,7 +132,7 @@ ffmpeg = "/opt/ffmpeg"
 control_socket = "DIR/control.sock"
 state_dir = "DIR/state"
 runtime_dir = "DIR/run"
-stats_interval_s = 5
+metrics_interval_s = 5
 
 [outputs.main]
 mode = "direct"
@@ -318,7 +318,7 @@ async fn streams_keep_running_while_helios_is_away() {
 
     // Helios goes away: the job keeps running, and events wait for it.
     first.stop().await;
-    tokio::time::sleep(Duration::from_secs(6)).await; // a stream.stats while nobody listens
+    tokio::time::sleep(Duration::from_secs(6)).await; // a stream.metrics window while nobody listens
     assert!(
         !job.stopped.load(Ordering::SeqCst),
         "the job stopped with Helios"
@@ -331,7 +331,7 @@ async fn streams_keep_running_while_helios_is_away() {
             r["daemon"]["state"] == "connected" && r["streams"]["pattern"]["state"] == "live"
         })
         .await;
-    second.event("stream.stats").await;
+    second.event("stream.metrics").await;
 
     // An upgrade waits while the stream is live, then goes once it's stopped.
     std::fs::create_dir_all(dir.path().join("run")).expect("run directory");

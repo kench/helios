@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::addrs::{Address, Onboard};
+use super::metrics::{LinkSample, OutputSample};
 use super::process::{Job, JobEvent, JobSpec, Spawner, Tagged};
 use super::settings::{Output, StreamSettings};
 use super::standby::{self, Standby, View};
@@ -431,6 +432,56 @@ impl Senders {
             }
         }
         figures
+    }
+
+    /// `output`'s latest figures from its running sender, for `stream.metrics`: its links by
+    /// interface (a link whose interface isn't known is left out), without their addresses.
+    pub(crate) fn sample(&self, output: &str) -> Option<OutputSample> {
+        let sender = self.senders.get(output)?;
+        sender.job.as_ref()?;
+        let stats = sender.stats.as_ref()?;
+        let links = stats
+            .get("links")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|link| {
+                let ip = link.get("ip")?.as_str()?.parse::<Ipv4Addr>().ok()?;
+                let (interface, _) = sender
+                    .interfaces
+                    .iter()
+                    .find(|(_, address)| *address == ip)?;
+                let number = |key: &str| link.get(key).and_then(Value::as_f64);
+                let flag = |key: &str| link.get(key).and_then(Value::as_bool) == Some(true);
+                Some(LinkSample {
+                    interface: interface.clone(),
+                    connected: flag("connected"),
+                    timed_out: flag("timed_out"),
+                    weak: flag("weak"),
+                    window: number("window"),
+                    in_flight: number("in_flight"),
+                    rtt_ms: number("rtt_ms"),
+                    rtt_min_ms: number("rtt_min_ms"),
+                    nak_count: link.get("nak_count").and_then(Value::as_u64),
+                    bitrate_kbps: number("bitrate_bytes_per_sec").map(|bps| bps * 8.0 / 1000.0),
+                    cc_loss_permille: number("cc_loss_permille"),
+                    ..LinkSample::default()
+                })
+            })
+            // One link per interface (an interface with two addresses has two): the first.
+            .fold(Vec::<LinkSample>::new(), |mut links, link| {
+                if !links.iter().any(|seen| seen.interface == link.interface) {
+                    links.push(link);
+                }
+                links
+            });
+        let figure = |key: &str| stats.get(key).and_then(Value::as_u64);
+        Some(OutputSample {
+            active_links: figure("active_links"),
+            total_links: figure("total_links"),
+            negotiated_latency_ms: figure("negotiated_latency_ms"),
+            links,
+        })
     }
 
     /// The interfaces an output's sender bonds now.

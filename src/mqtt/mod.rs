@@ -6,7 +6,7 @@ pub mod envelope;
 pub mod helios_shadow;
 pub mod local_address;
 pub mod manager;
-mod queue;
+pub(crate) mod queue;
 pub mod shadow;
 pub mod topics;
 

@@ -159,7 +159,21 @@ uplinks by `srtla_send`.
   to shadow deltas. A stream's overrides are kept in `overrides.json` in the state directory.
   0.17.0 and 0.18.0 also converted 0.16.0's `desired.json`; later releases don't, so upgrade
   through one of them first.
-- Events: `stream.connected`, `stream.live`, `stream.disconnected` and `stream.stats`.
+- Events: `stream.connected`, `stream.live`, `stream.disconnected` and `stream.metrics`.
+- **Metrics** (LLD 15; `metrics`, on by default, and `metrics_interval_s`, 5 to 60, default
+  10). While a stream is live the daemon samples it every second and sends one
+  `stream.metrics` window per interval: the minimum, average and maximum of the encoder's
+  figures (ffmpeg's progress; belacoder and ceracoder report only their kind), the RTMP source's
+  bitrate, and for an `srtla` output srtla_send's figures per link, with the link's interface
+  counters (`tx_bytes`, `tx_dropped` from `/sys/class/net`, as the change in the window; a
+  counter that goes backwards is sent as `reset`), Wi-Fi signal and shaping rate. Links are named
+  by interface, never by address, at most 6 (the least connected left out first) and the message
+  stays under 5 KB. A session ID (ULID) runs from going live to stopping, through encoder
+  restarts; windows are numbered from 0 and the last is `final`. Offline, at most 60 windows wait
+  in Helios's queue (and the daemon's buffer), oldest dropped first, so other events aren't
+  pushed out. The shape is helios-contract's `StreamMetricsEvent`. `stream.stats` and
+  `stats_interval_s` are gone (a `helios.toml` that still sets `stats_interval_s` loads, with a
+  warning).
 - ffmpeg's arguments come only from the local profiles.
 
 **The `stream` shadow** reports each stream and each bonded output, with per-link statistics. It

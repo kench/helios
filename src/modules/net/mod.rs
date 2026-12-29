@@ -637,9 +637,10 @@ fn listen(mut watch: Box<dyn Watch>, changed: &mpsc::Sender<()>) {
 }
 
 /// The view the stream daemon chooses standby uplinks from (section 3.5.1):
-/// `{"interfaces": {name: {kind, metric, public_ipv4}}}`, with `metric` the lowest IPv4
-/// default-route metric and `public_ipv4` only when the latest check found the address (a
-/// failing uplink counts as unknown, so its standby is bonded).
+/// `{"interfaces": {name: {kind, metric, public_ipv4, signal_dbm}}}`, with `metric` the lowest
+/// IPv4 default-route metric, `public_ipv4` only when the latest check found the address (a
+/// failing uplink counts as unknown, so its standby is bonded) and `signal_dbm` a Wi-Fi
+/// interface's signal, for `stream.metrics` (LLD 15).
 fn uplink_view(interfaces: &Map<String, Value>) -> Value {
     let entries: Map<String, Value> = interfaces
         .iter()
@@ -657,7 +658,10 @@ fn uplink_view(interfaces: &Map<String, Value>) -> Value {
                 .filter(|_| public.get("error").is_none());
             (
                 name.clone(),
-                json!({"kind": interface["kind"], "metric": metric, "public_ipv4": address}),
+                json!({
+                    "kind": interface["kind"], "metric": metric, "public_ipv4": address,
+                    "signal_dbm": interface["wifi"]["signal_dbm"].as_i64(),
+                }),
             )
         })
         .collect();

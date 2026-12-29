@@ -11,7 +11,7 @@
 //! Other connections may only ask for a `report` (`helios stream inputs`): it changes nothing, so
 //! Helios stays connected and keeps its events.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ use super::{MODULE, StreamModule, StreamSettings};
 use crate::modules::usb::{UsbHandle, UsbModule, UsbSettings};
 use crate::modules::{Module, ModuleContext};
 use crate::mqtt::manager::{MqttHandle, Request as MqttRequest};
+use crate::mqtt::queue::{METRICS_EVENT, METRICS_WINDOWS, OfflineQueue};
 use crate::mqtt::shadow::ShadowHandle;
 use crate::router::{Outcome, PendingCommand, codes};
 
@@ -104,8 +105,12 @@ impl Daemon {
         let mut connections: HashMap<u64, Client> = HashMap::new();
         let mut client: Option<u64> = None;
         let mut next_connection = 0u64;
-        let mut buffered: VecDeque<Value> = VecDeque::new();
-        let mut dropped = 0u64;
+        // stream.metrics windows have their own cap in it, as in Helios's offline queue.
+        let mut buffered = OfflineQueue::new(BUFFERED_EVENTS).with_class_cap(
+            |event: &Value| event["kind"] == METRICS_EVENT,
+            METRICS_WINDOWS,
+        );
+        let mut dropped_before = 0u64;
         let mut shadow = Map::new();
         let mut saved = Value::Null;
         let mut restart_check = tokio::time::interval(RESTART_CHECK);
@@ -156,14 +161,15 @@ impl Daemon {
                                     connections.remove(&previous);
                                 }
                                 client = Some(connection);
-                                let events: Vec<Value> = buffered.drain(..).collect();
+                                let events = buffered.drain();
+                                let dropped = buffered.dropped() - dropped_before;
                                 let result = json!({
                                     "version": env!("CARGO_PKG_VERSION"),
                                     "shadow": shadow,
                                     "events": events,
                                     "dropped_events": dropped,
                                 });
-                                dropped = 0;
+                                dropped_before = buffered.dropped();
                                 Some(control::response(&id, Outcome::Ok(result)))
                             }
                             "command" => {
@@ -208,11 +214,7 @@ impl Daemon {
                             c.lines.send(control::notification("event", event.clone())).is_ok()
                         });
                         if !sent {
-                            if buffered.len() == BUFFERED_EVENTS {
-                                buffered.pop_front();
-                                dropped += 1;
-                            }
-                            buffered.push_back(event);
+                            buffered.push(event);
                         }
                     }
                 }
