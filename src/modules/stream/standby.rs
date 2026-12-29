@@ -23,12 +23,15 @@ pub(crate) struct Uplink {
     pub(crate) metric: Option<u32>,
     /// Its public IPv4 address, when the latest check found one.
     pub(crate) public: Option<IpAddr>,
+    /// A Wi-Fi interface's signal, dBm, for `stream.metrics`.
+    pub(crate) signal_dbm: Option<i32>,
 }
 
 /// The net module's view, by interface name.
 pub(crate) type View = BTreeMap<String, Uplink>;
 
-/// Reads the `uplinks` request's `interfaces` (`{name: {kind, metric, public_ipv4}}`), skipping
+/// Reads the `uplinks` request's `interfaces` (`{name: {kind, metric, public_ipv4,
+/// signal_dbm}}`), skipping
 /// anything malformed.
 pub(crate) fn parse(params: &Value) -> View {
     params["interfaces"]
@@ -44,6 +47,9 @@ pub(crate) fn parse(params: &Value) -> View {
                 public: interface["public_ipv4"]
                     .as_str()
                     .and_then(|text| text.parse().ok()),
+                signal_dbm: interface["signal_dbm"]
+                    .as_i64()
+                    .and_then(|dbm| i32::try_from(dbm).ok()),
             };
             (name.clone(), uplink)
         })
@@ -139,6 +145,7 @@ mod tests {
             kind: kind.into(),
             metric,
             public: public.map(|text| text.parse().unwrap()),
+            signal_dbm: None,
         }
     }
 
@@ -276,8 +283,10 @@ mod tests {
         let view = parse(&json!({"interfaces": {
             "eth0": {"kind": "ethernet", "metric": 100, "public_ipv4": "203.0.113.7"},
             "wlan0": {"kind": "wifi", "metric": "high", "public_ipv4": "nowhere"},
+            "wlan1": {"kind": "wifi", "signal_dbm": -61},
             "odd": {},
         }}));
+        assert_eq!(view["wlan1"].signal_dbm, Some(-61));
         assert_eq!(
             view["eth0"],
             uplink("ethernet", Some(100), Some("203.0.113.7"))

@@ -26,7 +26,7 @@ use crate::identity::manager::{IdentityHandle, IdentityState};
 use crate::identity::tls::Alpn;
 use crate::mqtt::envelope::Envelope;
 use crate::mqtt::local_address::AddressWatch;
-use crate::mqtt::queue::OfflineQueue;
+use crate::mqtt::queue::{METRICS_EVENT, METRICS_WINDOWS, OfflineQueue};
 use crate::mqtt::{MqttSettings, PORT_443, topics};
 use crate::router::CommandTransport;
 
@@ -244,7 +244,10 @@ impl MqttManager {
         let (status_tx, status) = watch::channel(MqttStatus::default());
         let backoff = Backoff::new(options.timing.initial_backoff, options.timing.max_backoff);
         let manager = Manager {
-            queue: OfflineQueue::new(options.settings.queue_messages),
+            queue: OfflineQueue::new(options.settings.queue_messages).with_class_cap(
+                |event: &PendingEvent| event.kind == METRICS_EVENT,
+                METRICS_WINDOWS,
+            ),
             options,
             identity,
             incoming,

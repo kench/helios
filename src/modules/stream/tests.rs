@@ -23,7 +23,7 @@ const WAIT: Duration = Duration::from_secs(600);
 
 const CONFIG: &str = r#"
 ffmpeg = "/opt/ffmpeg"
-stats_interval_s = 30
+metrics_interval_s = 10
 
 [outputs.main]
 mode = "direct"
@@ -68,7 +68,8 @@ fn refused(text: &str) -> String {
 fn accepts_a_camera_stream_to_a_direct_output() {
     let settings = settings(CONFIG);
     assert_eq!(settings.streams["camera"].output, "main");
-    assert_eq!(settings.stats_interval(), Duration::from_secs(30));
+    assert_eq!(settings.metrics_interval(), Duration::from_secs(10));
+    assert!(settings.metrics);
     assert!(
         toml::from_str::<StreamSettings>("enabled = false")
             .expect("parses")
@@ -140,9 +141,9 @@ fn refuses_what_this_version_cannot_run_and_bad_values() {
             "host must be",
         ),
         (
-            "stats_interval_s = 30",
-            "stats_interval_s = 1",
-            "stats_interval_s",
+            "metrics_interval_s = 10",
+            "metrics_interval_s = 61",
+            "metrics_interval_s must be 5 to 60",
         ),
         ("[streams.camera]", "[streams.\"bad name\"]", "names are"),
     ] {
@@ -495,6 +496,27 @@ fn harness_disk(
     disk: Arc<super::DiskCheck>,
     saved: Option<Value>,
 ) -> Harness {
+    harness_at(
+        config,
+        (encoders, refuse),
+        addresses,
+        formats,
+        disk,
+        saved,
+        "/sys".into(),
+    )
+}
+
+/// The module, with its interface counters under `sysfs`.
+fn harness_at(
+    config: &str,
+    (encoders, refuse): (Option<&[&str]>, bool),
+    addresses: Arc<super::Addresses>,
+    formats: Arc<super::FormatReader>,
+    disk: Arc<super::DiskCheck>,
+    saved: Option<Value>,
+    sysfs: std::path::PathBuf,
+) -> Harness {
     let usb = UsbHandle::default();
     let (started_tx, started) = mpsc::unbounded_channel();
     let spawner = FakeSpawner {
@@ -517,7 +539,7 @@ fn harness_disk(
         commands: commands_rx,
         shadows,
         mqtt,
-        sysfs: "/sys".into(),
+        sysfs,
         cancel: cancel.clone(),
     };
     let task = tokio::spawn(async move { module.run(ctx).await });
@@ -622,9 +644,9 @@ async fn runs_a_camera_stream_from_attach_to_live_to_removal() {
     let live = harness.state("live").await;
     assert_eq!(live["source"]["port"], "1-1.3");
 
-    // Stats go out while live.
-    tokio::time::advance(Duration::from_secs(31)).await;
-    harness.event("stream.stats").await;
+    // Metrics go out while live.
+    let metrics = harness.event("stream.metrics").await;
+    assert!(metrics.contains("\"seq\": Number(0)"), "{metrics}");
 
     harness.unplug();
     let disconnected = harness.event("stream.disconnected").await;
@@ -2585,7 +2607,7 @@ async fn an_srtla_destination_runs_its_own_sender() {
     );
     // Its sender's links are figures for automatic shaping (LLD 3, 11.11) too, though no
     // configured output is srtla. This fake sender sends no statistics, so the file comes with
-    // the next stats tick (stats_interval_s, 30 s; the clock is paused).
+    // the next refresh (every 30 s; the clock is paused).
     let figures = runtime.path().join("uplinks.json");
     let uplinks = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
@@ -3504,4 +3526,289 @@ async fn a_bonded_streams_encoder_follows_its_uplinks_shaping() {
     );
     assert!(!job.stopped.load(Ordering::SeqCst));
     harness.cancel.cancel();
+}
+
+// --- stream.metrics (LLD 15) --------------------------------------------------------------------
+
+impl Harness {
+    /// The next `stream.metrics` payload, calling `feed` before each wait of up to a second.
+    async fn next_metrics(&mut self, feed: &mut dyn FnMut()) -> Value {
+        for _ in 0..120 {
+            feed();
+            if let Ok(Some(MqttRequest::Event(event))) =
+                tokio::time::timeout(Duration::from_millis(500), self.published.recv()).await
+                && event.kind() == "stream.metrics"
+            {
+                return event.payload().clone();
+            }
+        }
+        panic!("no stream.metrics in time");
+    }
+}
+
+/// `payload` passes the contract's rules (helios-contract `scripts/check_event_vectors.py`) in
+/// an envelope as Helios sends it.
+fn assert_contract(payload: &Value) {
+    let envelope = crate::mqtt::envelope::Envelope::event(
+        "t-1",
+        "stream",
+        "stream.metrics",
+        payload.clone(),
+        SystemTime::now(),
+    );
+    let mut message: Value = serde_json::from_slice(&envelope.to_bytes()).expect("json");
+    message
+        .as_object_mut()
+        .expect("object")
+        .remove("correlation_id");
+    assert_eq!(
+        super::metrics::tests::check_message("helios/t-1/evt/stream", &message),
+        Ok(()),
+        "{payload}"
+    );
+    serde_json::from_value::<super::metrics::StreamMetricsEvent>(payload.clone())
+        .expect("the contract's shape");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_streams_session_outlasts_encoder_restarts_and_ends_with_a_final_window() {
+    let mut harness = harness(CONFIG, None, false);
+    harness.plug(true);
+    let job = harness.next_start().await;
+    let mut at = 0;
+    let mut feed = || {
+        at += 1_000_000;
+        job.progress(at);
+    };
+    feed();
+    feed();
+    harness.event("stream.live").await;
+    let first = harness.next_metrics(&mut feed).await;
+    assert_contract(&first);
+    assert_eq!(first["seq"], 0);
+    assert_eq!(first["stream_id"], "camera");
+    assert_eq!(first["window"]["duration_ms"], 10_000);
+    assert_eq!(first["encoder"]["kind"], "ffmpeg");
+    assert_eq!(first["encoder"]["fps"]["avg"], 30.0);
+    assert_eq!(
+        first["output"],
+        json!({"id": "main", "transport": "srt", "state": "up", "links": []})
+    );
+    assert!(first.get("final").is_none());
+    let session = first["session_id"].clone();
+
+    // ffmpeg exits and is restarted: the same session goes on.
+    job.send(JobEvent::Exited(Some(1)));
+    let job = harness.next_start().await;
+    let mut at = 0;
+    let mut feed = || {
+        at += 1_000_000;
+        job.progress(at);
+    };
+    let next = loop {
+        let next = harness.next_metrics(&mut feed).await;
+        if next["output"]["state"] == "up" && next["encoder"].get("fps").is_some() {
+            break next;
+        }
+    };
+    assert_eq!(next["session_id"], session);
+    assert!(next["seq"].as_u64() > Some(0));
+
+    // The camera goes: a final window ends the session.
+    harness.unplug();
+    let last = harness.next_metrics(&mut || {}).await;
+    assert_contract(&last);
+    assert_eq!(last["final"], true);
+    assert_eq!(last["session_id"], session);
+    assert_eq!(last["output"]["state"], "down");
+    assert_eq!(
+        last["seq"].as_u64(),
+        next["seq"].as_u64().map(|seq| seq + 1)
+    );
+
+    // Back: a new session, from 0.
+    harness.plug(true);
+    let job = harness.next_start().await;
+    let mut at = 0;
+    let mut feed = || {
+        at += 1_000_000;
+        job.progress(at);
+    };
+    let again = harness.next_metrics(&mut feed).await;
+    assert_ne!(again["session_id"], session);
+    assert_eq!(again["seq"], 0);
+    harness.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn metrics_can_be_turned_off_and_old_stats_settings_still_load() {
+    let config = CONFIG.replace(
+        "metrics_interval_s = 10\n",
+        "metrics = false\nstats_interval_s = 30\n",
+    );
+    let mut harness = harness(&config, None, false);
+    harness.plug(true);
+    let job = harness.next_start().await;
+    job.progress(1_000_000);
+    job.progress(2_000_000);
+    harness.event("stream.live").await;
+    let mut at = 2_000_000;
+    for _ in 0..30 {
+        at += 1_000_000;
+        job.progress(at);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    while let Ok(request) = harness.published.try_recv() {
+        assert!(
+            !format!("{request:?}").contains("stream.metrics"),
+            "{request:?}"
+        );
+    }
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn an_srtla_streams_metrics_name_links_by_interface_with_their_counters() {
+    let runtime = tempfile::tempdir().expect("runtime directory");
+    let sysfs = tempfile::tempdir().expect("sysfs");
+    let status = runtime.path().join("shaping.json");
+    std::fs::write(
+        &status,
+        r#"{"wlan0": {"state": "applied", "rate_kbps": 8000}, "eth1": {"state": "failed"}}"#,
+    )
+    .expect("status");
+    let counters = |interface: &str, tx_bytes: u64| {
+        let dir = sysfs
+            .path()
+            .join("class/net")
+            .join(interface)
+            .join("statistics");
+        std::fs::create_dir_all(&dir).expect("statistics");
+        std::fs::write(dir.join("tx_bytes"), format!("{tx_bytes}\n")).expect("tx_bytes");
+        std::fs::write(dir.join("tx_dropped"), "0\n").expect("tx_dropped");
+    };
+    counters("eth1", 0);
+    counters("wlan0", 0);
+    let config = SRTLA
+        .replace("RUNTIME", &runtime.path().display().to_string())
+        .replace(
+            "sender_idle_s = 1\n",
+            &format!(
+                "sender_idle_s = 1\nmetrics_interval_s = 5\nshaping_status = \"{}\"\n",
+                status.display()
+            ),
+        );
+    let addresses = vec![
+        address("eth1", [10, 0, 1, 2]),
+        address("wlan0", [10, 0, 2, 2]),
+    ];
+    let mut harness = harness_at(
+        &config,
+        (None, false),
+        Arc::new(move || Ok(addresses.clone())),
+        Arc::new(|_| Ok(Vec::new())),
+        Arc::new(|_| super::recording::Disk::default()),
+        None,
+        sysfs.path().to_owned(),
+    );
+    harness
+        .uplinks
+        .send_replace(super::standby::parse(&json!({"interfaces": {
+            "eth1": {"kind": "ethernet", "metric": 100},
+            "wlan0": {"kind": "wifi", "metric": 600, "signal_dbm": -61},
+        }})));
+    harness
+        .usb
+        .set_for_test(UsbSnapshot::from([ethernet_adapter()]));
+    harness.next_start().await;
+    let stats = control_socket(runtime.path().join("srtla/bond.sock")).await;
+    stats.send(snapshot(2)).expect("socket");
+    let job = harness.next_start().await;
+    job.progress(1_000_000);
+    job.progress(2_000_000);
+    harness.event("stream.live").await;
+
+    let mut at = 2_000_000;
+    let mut sent = 0;
+    let mut feed = || {
+        at += 500_000;
+        sent += 1000;
+        job.progress(at);
+        stats.send(snapshot(2)).expect("socket");
+        counters("eth1", sent);
+    };
+    let window = harness.next_metrics(&mut feed).await;
+    assert_contract(&window);
+    let text = window.to_string();
+    assert!(
+        !text.contains("10.0.") && !text.contains("\"ip\""),
+        "{text}"
+    );
+    let output = &window["output"];
+    assert_eq!(output["id"], "bond");
+    assert_eq!(output["transport"], "srtla");
+    assert_eq!(output["state"], "up");
+    assert_eq!(output["negotiated_latency_ms"], 2000);
+    assert_eq!(output["total_links"], 2);
+    let links = output["links"].as_array().expect("links");
+    let link = |name: &str| {
+        links
+            .iter()
+            .find(|link| link["interface"] == name)
+            .unwrap_or_else(|| panic!("{name} in {text}"))
+            .clone()
+    };
+    let eth1 = link("eth1");
+    assert_eq!(eth1["kind"], "ethernet");
+    assert_eq!(eth1["rtt_ms"]["max"], 30.0);
+    assert_eq!(eth1["rtt_min_ms"], 25);
+    assert_eq!(eth1["bitrate_kbps"]["avg"], 2000.0);
+    assert!(eth1["tx_bytes"].as_u64() > Some(0), "{eth1}");
+    assert_eq!(eth1["tx_dropped"], 0);
+    assert!(eth1.get("shaping_rate_kbps").is_none());
+    assert!(eth1.get("wifi_signal_dbm").is_none());
+    let wlan0 = link("wlan0");
+    assert_eq!(wlan0["kind"], "wifi");
+    assert_eq!(wlan0["wifi_signal_dbm"], -61);
+    assert_eq!(wlan0["shaping_rate_kbps"], 8000);
+    assert_eq!(wlan0["tx_bytes"], 0);
+
+    // Stopped: the final window.
+    let Outcome::Ok(_) = harness
+        .command("stop", json!({"stream_id": "pattern"}))
+        .await
+    else {
+        panic!("stop refused");
+    };
+    let last = loop {
+        let last = harness.next_metrics(&mut || {}).await;
+        if last.get("final").is_some() {
+            break last;
+        }
+    };
+    assert_contract(&last);
+    assert_eq!(last["session_id"], window["session_id"]);
+    harness.cancel.cancel();
+}
+
+#[test]
+fn reads_an_interfaces_kernel_counters() {
+    let sysfs = tempfile::tempdir().expect("sysfs");
+    let dir = sysfs.path().join("class/net/eth0/statistics");
+    std::fs::create_dir_all(&dir).expect("statistics");
+    std::fs::write(dir.join("tx_bytes"), "12345\n").expect("tx_bytes");
+    assert_eq!(
+        super::interface_counter(sysfs.path(), "eth0", "tx_bytes"),
+        Some(12345)
+    );
+    assert_eq!(
+        super::interface_counter(sysfs.path(), "eth0", "tx_dropped"),
+        None
+    );
+    for name in ["", "../eth0", ".", "a/b"] {
+        assert_eq!(
+            super::interface_counter(sysfs.path(), name, "tx_bytes"),
+            None
+        );
+    }
 }

@@ -57,8 +57,13 @@ pub struct StreamSettings {
     /// How long a sender stays up after its last stream stops, so a source that comes back
     /// keeps a warm bond.
     sender_idle_s: u64,
-    /// How often `stream.stats` goes out while a stream is live.
-    stats_interval_s: u64,
+    /// Whether live streams send `stream.metrics` (LLD 15).
+    pub(crate) metrics: bool,
+    /// How often `stream.metrics` sends a window while a stream is live.
+    metrics_interval_s: u64,
+    /// No longer used: `stream.metrics` replaced `stream.stats` (LLD 15, section 4.5).
+    /// Accepted, with a warning, so a `helios.toml` that still sets it loads.
+    stats_interval_s: Option<u64>,
     pub(crate) rtmp_ingest: RtmpIngest,
     /// Local recordings (LLD 4, section 16), for streams with `record = true`.
     pub(crate) recording: Recording,
@@ -120,7 +125,9 @@ impl Default for StreamSettings {
             ],
             srtla_standby: false,
             sender_idle_s: 60,
-            stats_interval_s: 30,
+            metrics: true,
+            metrics_interval_s: 10,
+            stats_interval_s: None,
             outputs: BTreeMap::new(),
             profiles: BTreeMap::new(),
             rtmp_ingest: RtmpIngest::default(),
@@ -309,8 +316,14 @@ impl StreamSettings {
     /// A message naming the setting that's wrong.
     pub(crate) fn check(self) -> Result<Option<Self>, String> {
         self.recording.check()?;
-        if !(5..=3600).contains(&self.stats_interval_s) {
-            return Err("modules.stream.stats_interval_s must be 5 to 3600".into());
+        if !(5..=60).contains(&self.metrics_interval_s) {
+            return Err("modules.stream.metrics_interval_s must be 5 to 60".into());
+        }
+        if self.stats_interval_s.is_some() {
+            tracing::warn!(
+                "modules.stream.stats_interval_s is no longer used (stream.stats was replaced by \
+                 stream.metrics, metrics_interval_s): remove it"
+            );
         }
         let ingest = &self.rtmp_ingest;
         if ingest.enabled
@@ -592,8 +605,8 @@ impl StreamSettings {
         self.srtla_port_base.checked_add(u16::try_from(index).ok()?)
     }
 
-    pub(crate) fn stats_interval(&self) -> Duration {
-        Duration::from_secs(self.stats_interval_s)
+    pub(crate) fn metrics_interval(&self) -> Duration {
+        Duration::from_secs(self.metrics_interval_s)
     }
 }
 

@@ -657,7 +657,8 @@ async fn reports_each_routed_uplinks_public_address() {
     let current = view.borrow().clone();
     assert_eq!(
         current["interfaces"]["enP4p65s0"],
-        json!({"kind": "ethernet", "metric": 100, "public_ipv4": "203.0.113.7"})
+        json!({"kind": "ethernet", "metric": 100, "public_ipv4": "203.0.113.7",
+               "signal_dbm": null})
     );
     assert_eq!(current["interfaces"]["wwan0"]["public_ipv4"], Value::Null);
     cancel.cancel();
@@ -1245,15 +1246,16 @@ fn the_uplink_view_leaves_out_a_failing_public_address() {
                                     {"family": "ipv4", "metric": 200},
                                     {"family": "ipv4", "metric": 100}],
                  "public_ipv4": {"address": "203.0.113.7", "checked_at": "x"}},
-        "wlan0": {"kind": "wifi", "default_routes": [],
+        "wlan0": {"kind": "wifi", "default_routes": [], "wifi": {"signal_dbm": -61},
                   "public_ipv4": {"address": "203.0.113.7", "checked_at": "x",
                                   "error": "timeout", "failed_at": "y"}},
     });
     assert_eq!(
         super::uplink_view(interfaces.as_object().unwrap()),
         json!({"interfaces": {
-            "eth0": {"kind": "ethernet", "metric": 100, "public_ipv4": "203.0.113.7"},
-            "wlan0": {"kind": "wifi", "metric": null, "public_ipv4": null},
+            "eth0": {"kind": "ethernet", "metric": 100, "public_ipv4": "203.0.113.7",
+                     "signal_dbm": null},
+            "wlan0": {"kind": "wifi", "metric": null, "public_ipv4": null, "signal_dbm": -61},
         }})
     );
 }

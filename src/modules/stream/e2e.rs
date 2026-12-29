@@ -122,6 +122,22 @@ impl Helios {
         }
     }
 
+    /// The next `stream.metrics` window with `links` links.
+    async fn metrics(&mut self, links: usize) -> Value {
+        loop {
+            let request = tokio::time::timeout(WAIT, self.published.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no stream.metrics in time"))
+                .expect("mqtt");
+            if let MqttRequest::Event(event) = request
+                && event.kind() == "stream.metrics"
+                && event.payload()["output"]["links"].as_array().map(Vec::len) == Some(links)
+            {
+                return event.payload().clone();
+            }
+        }
+    }
+
     async fn shadow(&mut self, what: &str, check: impl Fn(&Value) -> bool) -> Value {
         let reported = tokio::time::timeout(WAIT, async {
             loop {
@@ -395,6 +411,29 @@ streamid = "publish/live/e2e"
             r["daemon"]["state"] == "connected" && r["streams"]["e2e"]["state"] == "live"
         })
         .await;
+
+    // A stream.metrics window (LLD 15) names both links by interface, never by address.
+    let window = helios.metrics(2).await;
+    let text = window.to_string();
+    assert!(
+        !text.contains("10.10.") && !text.contains("\"ip\""),
+        "{text}"
+    );
+    let mut interfaces: Vec<&str> = window["output"]["links"]
+        .as_array()
+        .expect("links")
+        .iter()
+        .filter_map(|link| link["interface"].as_str())
+        .collect();
+    interfaces.sort_unstable();
+    assert_eq!(interfaces, ["up0", "up1"], "{text}");
+    assert_eq!(window["output"]["transport"], "srtla");
+    serde_json::from_value::<super::metrics::StreamMetricsEvent>(window.clone())
+        .expect("the contract's shape");
+    say(&format!(
+        "stream.metrics: window {} of session {}, links {interfaces:?}, encoder fps {}",
+        window["seq"], window["session_id"], window["encoder"]["fps"]["avg"]
+    ));
 
     // `helios stream inputs` and `profiles` read the daemon's report on the side: Helios stays
     // the daemon's client, and the stream stays live.

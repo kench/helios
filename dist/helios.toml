@@ -171,7 +171,8 @@ srtla_port_base = 6000             # srtla outputs get local ports from here, in
 # srtla_standby = false            # true holds uplinks sharing a public address with a preferred
                                    # one in standby (slower failover); false bonds them all
 sender_idle_s = 60                 # 1 to 3600: how long a sender outlives its last stream
-stats_interval_s = 30              # 5 to 3600: stream.stats while live
+metrics = true                     # stream.metrics while live (LLD 15)
+metrics_interval_s = 10            # 5 to 60: one stream.metrics window this often
 
 [modules.stream.rtmp_ingest]
 # Cameras that publish RTMP (the Osmo Pocket 3) to rtmp://<board>:1935/live/ingest, or ingest-1,
