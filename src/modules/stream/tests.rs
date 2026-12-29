@@ -3556,11 +3556,7 @@ fn assert_contract(payload: &Value) {
         payload.clone(),
         SystemTime::now(),
     );
-    let mut message: Value = serde_json::from_slice(&envelope.to_bytes()).expect("json");
-    message
-        .as_object_mut()
-        .expect("object")
-        .remove("correlation_id");
+    let message: Value = serde_json::from_slice(&envelope.to_bytes()).expect("json");
     assert_eq!(
         super::metrics::tests::check_message("helios/t-1/evt/stream", &message),
         Ok(()),

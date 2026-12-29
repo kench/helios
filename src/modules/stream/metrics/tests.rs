@@ -246,8 +246,23 @@ fn payload(value: &Value) -> Result<(), String> {
 /// The reference rules for one message: its topic and envelope, the payload, and the 5 KB
 /// budget.
 pub(crate) fn check_message(topic: &str, envelope: &Value) -> Result<(), String> {
-    let all = ["v", "id", "ts", "thing", "module", "type", "payload"];
-    members(envelope, &all, &all)?;
+    let required = ["v", "id", "ts", "thing", "module", "type", "payload"];
+    let allowed = [
+        "v",
+        "id",
+        "correlation_id",
+        "ts",
+        "thing",
+        "module",
+        "type",
+        "payload",
+    ];
+    members(envelope, &allowed, &required)?;
+    // Helios's envelope always has it: a command's ID on a response, null on an event.
+    require(
+        envelope.get("correlation_id").is_none_or(Value::is_null),
+        "an event has no correlation_id",
+    )?;
     require(envelope["v"] == 1, "unknown envelope version")?;
     pattern(&envelope["id"], ulid)?;
     date_time(&envelope["ts"])?;
@@ -306,7 +321,7 @@ fn vectors() -> Vec<Value> {
 #[test]
 fn every_contract_vector_is_judged_as_the_contract_says() {
     let cases = vectors();
-    assert_eq!(cases.len(), 21);
+    assert_eq!(cases.len(), 23);
     for case in &cases {
         let name = case["name"].as_str().expect("name");
         let topic = case["topic"].as_str().expect("topic");
@@ -686,14 +701,8 @@ fn keeps_six_links_and_the_message_under_5_kb() {
     );
     let bytes = envelope.to_bytes();
     assert!(bytes.len() <= 5 * 1024, "{} bytes", bytes.len());
-    let mut message: Value = serde_json::from_slice(&bytes).expect("json");
-    // The contract's reference refuses members it doesn't list; Helios's envelope also has
-    // `correlation_id` (null on events), which receivers ignore.
+    let message: Value = serde_json::from_slice(&bytes).expect("json");
     assert_eq!(message["correlation_id"], Value::Null);
-    message
-        .as_object_mut()
-        .expect("object")
-        .remove("correlation_id");
     let topic = format!("helios/{thing}/evt/stream");
     assert_eq!(check_message(&topic, &message), Ok(()));
     let typed: StreamMetricsEvent =
