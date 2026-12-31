@@ -118,7 +118,18 @@ codes: 0 for success, 1 for an error, 78 for a configuration error.
 - checks that the tag matches the version and is on `main`;
 - builds the arm64 package (`cargo zigbuild` against glibc 2.31, the third-party notices with
   `cargo about generate` (`about.toml`), then `cargo deb`);
-- publishes it to the APT repository from helios-cloud's `AptRepository` stack.
+- builds the Synology package (`synology.yml`);
+- attests both packages (signed SLSA build provenance, GitHub artifact attestations) and checks
+  the attestations;
+- publishes them to the APT repository and the Synology package source, from helios-cloud's
+  `AptRepository` stack.
+
+To check that a package came from this repository's release workflow, at a release tag:
+
+```sh
+gh attestation verify helios_0.30.0-1_arm64.deb --repo kench/helios \
+  --signer-workflow kench/helios/.github/workflows/release.yml
+```
 
 A version can't be republished with different contents, so if a release fails, release the next
 version instead of moving the tag. `unattended-upgrades` installs new releases on the boards.
