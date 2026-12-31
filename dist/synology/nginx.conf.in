@@ -1,7 +1,7 @@
 # nginx for Helios's RTMP ingest in the Synology package: dist/rtmp/nginx.conf with the
-# package's paths. start-stop-status fills in @TARGET@ (the package's files) and @RTMP@ (nginx's
-# prefix, in the package's var folder) and runs it as the package user.
-load_module @TARGET@/nginx/modules/ngx_rtmp_module.so;
+# package's paths. start-stop-status fills in @RTMP@ (nginx's prefix, in the package's var
+# folder) and runs it as the package user. The package's nginx has the RTMP module built in
+# (build-sources.sh), so there's no load_module.
 worker_processes 1;
 error_log stderr warn;
 pid @RTMP@/nginx.pid;
@@ -41,8 +41,9 @@ http {
         location = /stat {
             rtmp_stat all;
         }
+        # Not return 404: that's the rewrite module's, which the package's nginx leaves out.
         location / {
-            return 404;
+            deny all;
         }
     }
 }

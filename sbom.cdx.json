@@ -7530,6 +7530,262 @@
           "email": "dtolnay@gmail.com"
         }
       ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/openssl@938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "name": "openssl",
+      "version": "3.5.10",
+      "description": "TLS and cryptography library, linked statically into SRT, nginx and SoftHSM2",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:github/openssl/openssl@938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/openssl/openssl"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/openssl"
+        },
+        {
+          "name": "helios:commit",
+          "value": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ],
+      "cpe": "cpe:2.3:a:openssl:openssl:3.5.10:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/FFmpeg@76c070aa057b590b75343e848f8b98b03c496572",
+      "name": "ffmpeg",
+      "version": "9.0.3",
+      "description": "Encoder and muxer for streams, built with x264 and SRT (GPL version 3)",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-3.0-or-later"
+          }
+        }
+      ],
+      "purl": "pkg:github/FFmpeg/FFmpeg@76c070aa057b590b75343e848f8b98b03c496572",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/FFmpeg/FFmpeg"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/FFmpeg"
+        },
+        {
+          "name": "helios:commit",
+          "value": "76c070aa057b590b75343e848f8b98b03c496572"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ],
+      "cpe": "cpe:2.3:a:ffmpeg:ffmpeg:9.0.3:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/x264@b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
+      "name": "x264",
+      "version": "0.165.git20250608.b35605ace3dd",
+      "description": "H.264 encoder library, linked statically into FFmpeg",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "GPL-2.0-or-later"
+          }
+        }
+      ],
+      "purl": "pkg:generic/x264@0.165.git20250608.b35605ace3dd?vcs_url=git%2Bhttps://code.videolan.org/videolan/x264%40b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://code.videolan.org/videolan/x264"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/x264"
+        },
+        {
+          "name": "helios:commit",
+          "value": "b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/srt@899348d8318eb9a3c5a5b6ec43c4a1114288773a",
+      "name": "srt",
+      "version": "1.5.7",
+      "description": "SRT transport library, linked statically into FFmpeg",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:github/Haivision/srt@899348d8318eb9a3c5a5b6ec43c4a1114288773a",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/Haivision/srt"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/srt"
+        },
+        {
+          "name": "helios:commit",
+          "value": "899348d8318eb9a3c5a5b6ec43c4a1114288773a"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/nginx@21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+      "name": "nginx",
+      "version": "1.30.9",
+      "description": "HTTP and RTMP server for RTMP ingest, built with nginx-rtmp-module",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:github/nginx/nginx@21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/nginx/nginx"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/nginx"
+        },
+        {
+          "name": "helios:commit",
+          "value": "21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ],
+      "cpe": "cpe:2.3:a:f5:nginx:1.30.9:*:*:*:*:*:*:*"
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/nginx-rtmp-module@6c7719d0ba32e00b563ec70bd43dad11960fa9c4",
+      "name": "nginx-rtmp-module",
+      "version": "git20241224.6c7719d0ba32",
+      "description": "RTMP module, compiled into nginx",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:github/arut/nginx-rtmp-module@6c7719d0ba32e00b563ec70bd43dad11960fa9c4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/arut/nginx-rtmp-module"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/nginx-rtmp-module"
+        },
+        {
+          "name": "helios:commit",
+          "value": "6c7719d0ba32e00b563ec70bd43dad11960fa9c4"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "vendor/SoftHSMv2@13e6e86b83748fef74046dbf0c91f664b7acc1c3",
+      "name": "softhsm2",
+      "version": "2.7.0",
+      "description": "PKCS#11 token that holds the device key",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        }
+      ],
+      "purl": "pkg:github/softhsm/SoftHSMv2@13e6e86b83748fef74046dbf0c91f664b7acc1c3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/softhsm/SoftHSMv2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "helios:vendor-path",
+          "value": "vendor/SoftHSMv2"
+        },
+        {
+          "name": "helios:commit",
+          "value": "13e6e86b83748fef74046dbf0c91f664b7acc1c3"
+        },
+        {
+          "name": "helios:distribution",
+          "value": "synology"
+        }
+      ],
+      "cpe": "cpe:2.3:a:opendnssec:softhsm:2.7.0:*:*:*:*:*:*:*"
     }
   ],
   "dependencies": [
@@ -7568,7 +7824,10 @@
         "registry+https://github.com/rust-lang/crates.io-index#toml@1.2.3+spec-1.1.0",
         "registry+https://github.com/rust-lang/crates.io-index#tracing@0.1.45",
         "registry+https://github.com/rust-lang/crates.io-index#tracing-subscriber@0.3.24",
-        "registry+https://github.com/rust-lang/crates.io-index#x509-parser@0.18.1"
+        "registry+https://github.com/rust-lang/crates.io-index#x509-parser@0.18.1",
+        "vendor/FFmpeg@76c070aa057b590b75343e848f8b98b03c496572",
+        "vendor/nginx@21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+        "vendor/SoftHSMv2@13e6e86b83748fef74046dbf0c91f664b7acc1c3"
       ]
     },
     {
@@ -8932,6 +9191,44 @@
     },
     {
       "ref": "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.23"
+    },
+    {
+      "ref": "vendor/FFmpeg@76c070aa057b590b75343e848f8b98b03c496572",
+      "dependsOn": [
+        "vendor/x264@b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
+        "vendor/srt@899348d8318eb9a3c5a5b6ec43c4a1114288773a"
+      ]
+    },
+    {
+      "ref": "vendor/srt@899348d8318eb9a3c5a5b6ec43c4a1114288773a",
+      "dependsOn": [
+        "vendor/openssl@938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
+      ]
+    },
+    {
+      "ref": "vendor/x264@b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
+      "dependsOn": []
+    },
+    {
+      "ref": "vendor/nginx@21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+      "dependsOn": [
+        "vendor/nginx-rtmp-module@6c7719d0ba32e00b563ec70bd43dad11960fa9c4",
+        "vendor/openssl@938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
+      ]
+    },
+    {
+      "ref": "vendor/SoftHSMv2@13e6e86b83748fef74046dbf0c91f664b7acc1c3",
+      "dependsOn": [
+        "vendor/openssl@938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
+      ]
+    },
+    {
+      "ref": "vendor/nginx-rtmp-module@6c7719d0ba32e00b563ec70bd43dad11960fa9c4",
+      "dependsOn": []
+    },
+    {
+      "ref": "vendor/openssl@938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
+      "dependsOn": []
     }
   ]
 }

@@ -11,6 +11,8 @@ on:
     paths:
       - ".github/workflows/synology.yml"
       - "dist/synology/**"
+      - "vendor/**"
+      - ".gitmodules"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -85,38 +87,68 @@ jobs:
           path: target/${{ env.TARGET }}/release/helios
           if-no-files-found: error
 
-  # The programs Helios runs beside it, from Debian 12 (dist/synology/bundle.sh): SoftHSM2, the
-  # PKCS#11 token its key is in; FFmpeg, for streams; nginx with its RTMP module, for RTMP ingest.
+  # The programs Helios runs beside it, all built from vendor/ (git submodules pinned to their
+  # releases: dist/synology/build-sources.sh), with OpenSSL 3.5 LTS linked in statically: FFmpeg
+  # (with x264 and SRT), for streams; nginx with its RTMP module, for RTMP ingest; SoftHSM2, the
+  # PKCS#11 token its key is in. On Debian 12, which has DSM 7.2's glibc; nothing from Debian goes
+  # into the package.
   components:
-    name: Bundle SoftHSM2, FFmpeg and nginx (Debian 12)
+    name: Build FFmpeg, nginx and SoftHSM2 (Debian 12)
     runs-on: ubuntu-24.04
     container: debian:bookworm
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
+      # git first, so checkout clones (with it missing, checkout downloads a tarball, without
+      # submodules).
       - name: Install
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            softhsm2 ffmpeg nginx libnginx-mod-rtmp patchelf binutils
+            git ca-certificates build-essential perl autoconf automake libtool pkg-config \
+            cmake nasm binutils
 
-      - name: Bundle
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Only these: .gitmodules marks them update = none, so other checkouts skip them.
+      - name: Check out the vendored sources
         run: |
-          dist/synology/bundle.sh components/softhsm2 \
-            lib:/usr/lib/softhsm/libsofthsm2.so bin:/usr/bin/softhsm2-util
-          dist/synology/bundle.sh components/ffmpeg bin:/usr/bin/ffmpeg bin:/usr/bin/ffprobe
-          dist/synology/bundle.sh components/nginx \
-            bin:/usr/sbin/nginx modules:/usr/lib/nginx/modules/ngx_rtmp_module.so
+          git submodule update --init --depth 1 --checkout vendor/openssl vendor/nginx \
+            vendor/nginx-rtmp-module vendor/SoftHSMv2 vendor/FFmpeg vendor/x264 vendor/srt
+          git submodule status vendor | tee vendor-commits
+
+      # Built again only when a submodule's commit or the build scripts change.
+      - name: Cache the builds
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: components
+          key: synology-sources-${{ hashFiles('vendor-commits', 'dist/synology/build-sources.sh', 'dist/synology/vendor-version.sh') }}
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: dist/synology/build-sources.sh components
+
+      - name: Versions
+        run: |
           for c in components/*; do
-            echo "== $c: $(du -sh "$c" | cut -f1), $(ls "$c/lib" | wc -l) libraries"
+            echo "== $c: $(du -sh "$c" | cut -f1)"
             cat "$c/VERSIONS"
           done
 
-      # Each runs from its bundle, with what Helios needs from it.
-      - name: Check the bundles
+      # Each runs from the package's folders, with what Helios needs from it.
+      - name: Check the programs
         run: |
           components/softhsm2/bin/softhsm2-util --version
+          # The token Helios uses, made and listed with the built SoftHSM2 and its library.
+          mkdir -p /tmp/softhsm/tokens
+          echo "directories.tokendir = /tmp/softhsm/tokens" >/tmp/softhsm/softhsm2.conf
+          export SOFTHSM2_CONF=/tmp/softhsm/softhsm2.conf
+          # Its default module is the NAS's path, so name the built one here.
+          module=components/softhsm2/lib/libsofthsm2.so
+          components/softhsm2/bin/softhsm2-util --module "$module" --init-token --free \
+            --label check --so-pin 12345678 --pin 1234
+          components/softhsm2/bin/softhsm2-util --module "$module" --show-slots \
+            | grep -q 'Label: *check'
           ff=components/ffmpeg/bin/ffmpeg
           "$ff" -hide_banner -version | head -1
           for part in "protocols:rtmp" "protocols:srt" "demuxers:flv" "muxers:mpegts" \
@@ -129,13 +161,25 @@ jobs:
           "$ff" -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30 \
             -t 2 -c:v libx264 -preset veryfast -f mpegts /tmp/test.ts
           ls -l /tmp/test.ts
-          # nginx reads a config that loads the bundled RTMP module.
-          mkdir -p /tmp/nginx/logs
-          printf '%s\n' "load_module $PWD/components/nginx/modules/ngx_rtmp_module.so;" \
-            'error_log stderr;' 'pid /tmp/nginx/nginx.pid;' 'events {}' \
-            'rtmp { server { listen 127.0.0.1:1935; application live { live on; } } }' \
-            > /tmp/nginx/nginx.conf
-          components/nginx/bin/nginx -t -p /tmp/nginx -c /tmp/nginx/nginx.conf
+          # SRT with a passphrase (AES, through the static OpenSSL), as Helios sends a stream:
+          # a listener takes 3 seconds of MPEG-TS from a caller over loopback.
+          "$ff" -hide_banner -loglevel error -y -i \
+            "srt://127.0.0.1:4900?mode=listener&passphrase=checkcheckcheck&timeout=10000000" \
+            -c copy -t 3 /tmp/srt.ts &
+          sleep 1
+          "$ff" -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=320x180:rate=15 \
+            -t 4 -c:v libx264 -preset veryfast -f mpegts \
+            "srt://127.0.0.1:4900?mode=caller&passphrase=checkcheckcheck" || true
+          wait
+          test -s /tmp/srt.ts && ls -l /tmp/srt.ts
+          # nginx has the RTMP module built in, and reads the package's config.
+          nginx=components/nginx/bin/nginx
+          "$nginx" -V 2>&1 | tee /tmp/nginx-V
+          grep -q nginx-rtmp-module /tmp/nginx-V
+          mkdir -p /tmp/nginx
+          sed -e "s|@TARGET@|$PWD/components|g" -e "s|@RTMP@|/tmp/nginx|g" \
+            dist/synology/nginx.conf.in >/tmp/nginx/nginx.conf
+          "$nginx" -t -p /tmp/nginx -c /tmp/nginx/nginx.conf
 
       - name: Upload the bundles
         uses: actions/upload-artifact@v7
