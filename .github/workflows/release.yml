@@ -12,6 +12,10 @@
 # The publisher role trusts only this repository's v* tags (GitHub OIDC, immutable subject), and
 # may only read and write pool/main/h/helios/, dists/stable/, synology/ and
 # keys/helios-archive-keyring.asc.
+#
+# Both packages get a signed SLSA build provenance attestation (GitHub artifact attestations,
+# public-good Sigstore) before either is published; check one with
+#   gh attestation verify <file> --repo kench/helios --signer-workflow kench/helios/.github/workflows/release.yml
 name: Release
 
 on:
@@ -97,9 +101,52 @@ jobs:
           path: target/${{ env.TARGET }}/debian/*.deb
           if-no-files-found: error
 
+  # Attests both packages (the .deb and the .spk) in a job of its own, so the jobs that compile
+  # code (and run dependencies' build scripts) never get an OIDC token. Then checks the
+  # attestations as a user would, before anything is published.
+  attest:
+    name: Attest the packages
+    needs: [build, synology]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: deb
+          path: packages
+
+      - name: Download the Synology package
+        uses: actions/download-artifact@v8
+        with:
+          name: helios-synology-spk
+          path: packages
+
+      - name: Attest
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            packages/*.deb
+            packages/*.spk
+
+      - name: Verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in packages/*.deb packages/*.spk; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" >/dev/null
+            echo "verified $(basename "$file")"
+          done
+
   publish:
     name: Publish to the APT repository
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
