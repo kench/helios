@@ -109,9 +109,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Only these: .gitmodules marks them update = none, so other checkouts skip them.
+      # Only these: .gitmodules marks them update = none, so other checkouts skip them. The job
+      # runs as root in the container, and the workspace (with the submodules' empty folders) is
+      # the runner user's: git refuses it ("dubious ownership") unless it's marked safe, and
+      # checkout does that only for its own step. The container is this job's alone.
       - name: Check out the vendored sources
         run: |
+          git config --global --add safe.directory '*'
           git submodule update --init --depth 1 --checkout vendor/openssl vendor/nginx \
             vendor/nginx-rtmp-module vendor/SoftHSMv2 vendor/FFmpeg vendor/x264 vendor/srt
           git submodule status vendor | tee vendor-commits
