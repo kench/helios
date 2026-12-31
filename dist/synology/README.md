@@ -8,9 +8,64 @@ build and update, model and platform, from DSM's files; on without a config sect
 Control API's GetDevice returns it). It isn't signed by Synology; it runs as its
 own unprivileged user (`helios`), which DSM 7 allows for packages from other publishers.
 
-The Synology workflow (`.github/workflows/synology.yml`) builds it: Helios for x86_64 at glibc
-2.36 (DSM 7.2's), and SoftHSM2, FFmpeg and nginx with its RTMP module from Debian 12, which has the
-same glibc (`bundle.sh`); `build-spk.sh` packs them.
+The Synology workflow (`.github/workflows/synology.yml`) builds it on Debian 12, which has DSM
+7.2's glibc (2.36): Helios for x86_64, and FFmpeg, nginx with its RTMP module, and SoftHSM2 from
+source (`build-sources.sh`, below). Nothing from Debian goes into the package: each program
+needs only glibc and `libgcc_s`, which DSM has. `build-spk.sh` packs them.
+
+## Vendored sources
+
+The programs are built from git submodules in `vendor/`, each pinned to a release (or, for the
+two projects without recent releases, a commit), with OpenSSL built from `vendor/` too and linked
+statically into SRT, nginx and SoftHSM2:
+
+| Submodule | Pinned to | Tracks | In |
+| --- | --- | --- | --- |
+| `vendor/openssl` | `openssl-3.5.10` (3.5 LTS) | `openssl-3.5` | SRT, nginx, SoftHSM2 |
+| `vendor/FFmpeg` | `n9.0.3` (the boards' FFmpeg line) | `release/9.0` | `ffmpeg/` |
+| `vendor/x264` | `stable` at `b35605a` (x264 has no releases) | `stable` | FFmpeg |
+| `vendor/srt` | `v1.5.7` | `master` | FFmpeg |
+| `vendor/nginx` | `release-1.30.9` (stable) | `stable-1.30` | `nginx/` |
+| `vendor/nginx-rtmp-module` | `master` at `6c7719d` (v1.2.2 and four fixes; no release since 2021) | `master` | nginx |
+| `vendor/SoftHSMv2` | `2.7.0` | `main` | `softhsm2/` |
+
+- **FFmpeg** has every built-in format, codec and filter (lavfi's test sources, the native AAC
+  encoder, `scale`, MPEG-TS, `tee`, `segment`), plus x264 and SRT; nothing else is detected from
+  the build system. It's GPL version 3 (x264 is GPL; version 3 for OpenSSL's Apache licence), as
+  helios-packages' FFmpeg for the boards. There's no `libx265`: use profiles with
+  `video = "copy"` or `libx264` on a NAS.
+- **nginx** has the RTMP module built in, and only what Helios uses: the RTMP server, and the
+  HTTP server for its statistics page (no rewrite, gzip or auth_basic, so no PCRE, zlib or
+  libcrypt).
+- **SoftHSM2** uses OpenSSL and the file object store; its copies of OpenSSL and libstdc++ are
+  private to `libsofthsm2.so`.
+
+Each program's licences are in the package (`<program>/copyright/`) and its versions in
+`<program>/VERSIONS`. The corresponding source of each, FFmpeg's GPL included, is this
+repository at the release's tag with its `vendor/` submodules.
+
+`.gitmodules` marks them `update = none`, so clones and other checkouts (CI's included) skip
+them. To build by hand on Debian 12 (about 8 minutes on 8 cores, most of it FFmpeg):
+
+```sh
+git submodule update --init --depth 1 --checkout vendor/openssl vendor/nginx \
+    vendor/nginx-rtmp-module vendor/SoftHSMv2 vendor/FFmpeg vendor/x264 vendor/srt
+dist/synology/build-sources.sh components
+```
+
+To update one, check out the new release's tag in it and commit the submodule, for example:
+
+```sh
+git -C vendor/openssl fetch --depth 1 origin tag openssl-3.5.11
+git -C vendor/openssl checkout openssl-3.5.11
+git add vendor/openssl
+.github/scripts/sbom.sh   # the SBOM lists each one's version and commit
+git add sbom.cdx.json
+```
+
+Dependabot doesn't update them: it would follow the branch's tip, not its releases. Watch the
+projects' security announcements instead (OpenSSL, FFmpeg, SRT, nginx, SoftHSM2), and release
+Helios after an update.
 
 ## Install
 

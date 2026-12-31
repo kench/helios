@@ -1,13 +1,13 @@
 #!/bin/sh
-# Builds the Synology package (DSM 7.2, x86_64) from a Helios binary and the bundles that
-# bundle.sh made, packed as Synology's pkgscripts-ng does (include/pkg_util.sh): package.tgz is
+# Builds the Synology package (DSM 7.2, x86_64) from a Helios binary and the programs that
+# build-sources.sh built, packed as Synology's pkgscripts-ng does (include/pkg_util.sh): package.tgz is
 # an xz tar of the package's files, INFO gets their size as extractsize, and the .spk is a plain
 # tar of INFO, package.tgz, scripts/, conf/, the icons and LICENSE.
 #
 #   build-spk.sh VERSION HELIOS COMPONENTS OUT
 #
 # VERSION is the package's (for example 0.24.0-1: Helios's version, then the package's build);
-# HELIOS the x86_64 binary; COMPONENTS the folder with bundle.sh's softhsm2, ffmpeg and nginx; OUT
+# HELIOS the x86_64 binary; COMPONENTS build-sources.sh's folder (softhsm2, ffmpeg, nginx); OUT
 # where helios-VERSION-x86_64.spk is written. Needs xz, and rsvg-convert for the icons.
 set -eu
 

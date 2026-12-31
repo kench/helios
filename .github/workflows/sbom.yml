@@ -1,6 +1,6 @@
 # Checks that sbom.cdx.json (the CycloneDX SBOM, from .github/scripts/sbom.sh) is current when the
-# dependencies, Helios's version or the script change, so a pull request that changes them
-# updates the SBOM in the same change.
+# dependencies (crates, or the C projects vendored for the Synology package), Helios's version or
+# the script change, so a pull request that changes them updates the SBOM in the same change.
 #
 # Dependabot can't run the script, so on its pull requests the update job commits the regenerated
 # SBOM to the branch.
@@ -14,6 +14,9 @@ on:
       - sbom.cdx.json
       - .github/scripts/sbom.sh
       - .github/workflows/sbom.yml
+      - .gitmodules
+      - "vendor/**"
+      - dist/synology/vendor-version.sh
   workflow_dispatch:
 
 permissions:
@@ -34,6 +37,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # The SBOM reads their versions from their sources. Only these: .gitmodules marks them
+      # update = none.
+      - name: Check out the vendored sources
+        run: |
+          git submodule update --init --depth 1 --checkout vendor/openssl vendor/nginx \
+            vendor/nginx-rtmp-module vendor/SoftHSMv2 vendor/FFmpeg vendor/x264 vendor/srt
 
       - name: Install toolchain
         run: rustup toolchain install

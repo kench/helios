@@ -30,7 +30,11 @@ src/cli/          the CLI's subcommands, including the root helpers that systemd
                   start (`power-apply`, Wi-Fi, check-in log)
 src/service.rs    wires it all together
 contract/         submodule: helios-contract (API model, test vectors)
-dist/             example config, systemd units, Debian scripts, nginx/nftables/iproute2 files
+dist/             example config, systemd units, Debian scripts, nginx/nftables/iproute2 files;
+                  synology/ is the Synology package
+vendor/           submodules for the Synology package (OpenSSL, FFmpeg, x264, SRT, nginx,
+                  nginx-rtmp-module, SoftHSM2), built from source; skipped by checkouts
+                  (dist/synology/README.md)
 tests/            integration tests; stream-e2e/ is the stream harness
 ```
 
@@ -65,10 +69,11 @@ Stream module changes also need `tests/stream-e2e/` (`setup.sh`, then `external.
   (`client.rs`, protocol in `control.rs`), so anything that must survive a Helios restart goes
   in the daemon.
 - **SBOM:** `sbom.cdx.json` (CycloneDX) lists Helios and every crate it depends on, for all
-  features and targets. A PR that changes `Cargo.lock` or `Cargo.toml` (a version bump too)
+  features and targets, and the C projects in `vendor/` (in the Synology package). A PR that
+  changes `Cargo.lock`, `Cargo.toml` (a version bump too) or a submodule in `vendor/`
   regenerates it with `.github/scripts/sbom.sh` (needs `cargo-cyclonedx` at the version in
-  `sbom.yml`, and `jq`); the SBOM workflow fails otherwise. On
-  Dependabot PRs the workflow commits it itself.
+  `sbom.yml`, `jq`, and the `vendor/` submodules checked out); the SBOM workflow fails
+  otherwise. On Dependabot PRs the workflow commits it itself.
 - **Never commit:** licensed fonts (Roobert TW Bold, loaded from the device at run time) or
   anything from INIT's vendor software.
 - **Ask the owner first:** before pushing tags or changing repository settings. An OK for a
