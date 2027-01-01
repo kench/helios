@@ -3,8 +3,9 @@
 //! The module is a gpsd client: it connects to gpsd's TCP port, asks for JSON reports
 //! ([`gpsd::WATCH`]) and folds the receivers, fixes and satellites gpsd sends into a [`State`],
 //! which it reports on the schedule in [`report`]: at once when gpsd, a receiver or the fix mode
-//! changes, every 25 m (at most every 10 s) while moving, and once an hour while still. A fix
-//! gained or lost raises a `gps.fix` event. The full fix is reported, unrounded (owner,
+//! changes, every 25 m (at most every 10 s) while moving, and once an hour while still. Each fix
+//! is `good` or `poor` by the satellites' signals and HDOP, and only `good` fixes on a straight
+//! track count as moving (LLD 18, section 4). A fix gained or lost raises a `gps.fix` event. The full fix is reported, unrounded (owner,
 //! 2026-11-22); when it's lost, `last_fix` keeps the last one.
 //!
 //! When gpsd isn't there (not installed, stopped, restarting), the shadow says
@@ -31,7 +32,7 @@ use tokio::time::Instant;
 
 use super::{Module, ModuleContext, ModuleError, ModuleFuture};
 use crate::backoff::Backoff;
-use report::{Mode, Schedule, State};
+use report::{Gate, Mode, Schedule, State};
 
 const MODULE: &str = "gps";
 /// gpsd's control socket (Debian's `gpsd.socket`).
@@ -48,7 +49,7 @@ const DEFAULT_GPSD: &str = "127.0.0.1:2947";
 const MAX_LINE: usize = 64 * 1024;
 
 /// `[modules.gps]`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GpsSettings {
     pub(crate) enabled: bool,
@@ -58,15 +59,25 @@ pub struct GpsSettings {
     device: Option<std::path::PathBuf>,
     /// gpsd's control socket.
     control_socket: std::path::PathBuf,
+    /// The signal, dB-Hz, at which a satellite counts as strong.
+    min_signal_dbhz: f64,
+    /// How many strong satellites a `good` fix needs.
+    min_strong_satellites: u32,
+    /// The highest HDOP a `good` fix may have.
+    max_hdop: f64,
 }
 
 impl Default for GpsSettings {
     fn default() -> Self {
+        let gate = Gate::default();
         Self {
             enabled: true,
             gpsd: DEFAULT_GPSD.into(),
             device: None,
             control_socket: DEFAULT_CONTROL_SOCKET.into(),
+            min_signal_dbhz: gate.min_signal_dbhz,
+            min_strong_satellites: gate.min_strong,
+            max_hdop: gate.max_hdop,
         }
     }
 }
@@ -91,7 +102,24 @@ impl GpsSettings {
         if !self.control_socket.is_absolute() {
             return Err("modules.gps.control_socket must be an absolute path".into());
         }
+        if !(self.min_signal_dbhz.is_finite() && (0.0..=99.0).contains(&self.min_signal_dbhz)) {
+            return Err("modules.gps.min_signal_dbhz must be from 0 to 99".into());
+        }
+        if !(1..=64).contains(&self.min_strong_satellites) {
+            return Err("modules.gps.min_strong_satellites must be from 1 to 64".into());
+        }
+        if !(self.max_hdop.is_finite() && self.max_hdop > 0.0) {
+            return Err("modules.gps.max_hdop must be a number above 0".into());
+        }
         Ok(self.enabled.then_some(self))
+    }
+
+    fn gate(&self) -> Gate {
+        Gate {
+            min_signal_dbhz: self.min_signal_dbhz,
+            min_strong: self.min_strong_satellites,
+            max_hdop: self.max_hdop,
+        }
     }
 
     fn address(&self) -> SocketAddr {
@@ -109,6 +137,8 @@ pub struct GpsModule {
     device: Option<(String, std::path::PathBuf)>,
     /// How often a configured receiver gpsd doesn't have is added again.
     readd: Duration,
+    /// What makes a fix `good`.
+    gate: Gate,
 }
 
 impl GpsModule {
@@ -119,6 +149,7 @@ impl GpsModule {
             address: settings.address(),
             backoff: (Duration::from_secs(1), Duration::from_secs(60)),
             readd: READD,
+            gate: settings.gate(),
             device: settings.device.as_ref().map(|device| {
                 (
                     device.to_string_lossy().into_owned(),
@@ -159,6 +190,7 @@ impl Reporter {
             self.mode = mode;
         }
         let now = Instant::now();
+        self.schedule.observe(&self.state, now);
         if self.schedule.due(&self.state, now) {
             ctx.shadows.report(MODULE, self.state.reported());
             self.schedule.sent(&self.state, now);
@@ -169,7 +201,7 @@ impl Reporter {
 impl GpsModule {
     async fn watch(&self, ctx: ModuleContext) -> Result<(), ModuleError> {
         let mut reporter = Reporter {
-            state: State::new(SystemTime::now()),
+            state: State::new(SystemTime::now(), self.gate),
             schedule: Schedule::default(),
             mode: Mode::None,
         };
