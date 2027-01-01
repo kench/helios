@@ -90,10 +90,10 @@ jobs:
   # The programs Helios runs beside it, all built from vendor/ (git submodules pinned to their
   # releases: dist/synology/build-sources.sh), with OpenSSL 3.5 LTS linked in statically: FFmpeg
   # (with x264 and SRT), for streams; nginx with its RTMP module, for RTMP ingest; SoftHSM2, the
-  # PKCS#11 token its key is in. On Debian 12, which has DSM 7.2's glibc; nothing from Debian goes
-  # into the package.
+  # PKCS#11 token its key is in. Built with Synology's DSM 7.2 toolchain (dsm-toolchain.sh), whose
+  # sysroot has DSM's own glibc and libstdc++, in Debian 12, where its programs run.
   components:
-    name: Build FFmpeg, nginx and SoftHSM2 (Debian 12)
+    name: Build FFmpeg, nginx and SoftHSM2 (DSM 7.2 toolchain)
     runs-on: ubuntu-24.04
     container: debian:bookworm
     steps:
@@ -104,10 +104,42 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             git ca-certificates build-essential perl autoconf automake libtool pkg-config \
-            cmake nasm binutils
+            cmake nasm binutils curl xz-utils
 
       - name: Checkout
         uses: actions/checkout@v7
+
+      # Pinned by size and SHA-256 in the script; fetched again only when the pin changes.
+      - name: Cache the DSM toolchain
+        uses: actions/cache@v6
+        with:
+          path: /opt/dsm
+          key: dsm-toolchain-${{ hashFiles('dist/synology/dsm-toolchain.sh') }}
+
+      - name: Fetch the DSM toolchain
+        run: dist/synology/dsm-toolchain.sh /opt/dsm
+
+      # The check must fail for what broke 0.30.0 (arc4random from Debian's glibc, linked with
+      # -z now) and pass for the same program built with the DSM toolchain, which has none.
+      - name: Check the symbol check
+        run: |
+          sysroot=/opt/dsm/x86_64-pc-linux-gnu/x86_64-pc-linux-gnu/sys-root
+          printf '#include <stdlib.h>\nint main(void) { return arc4random() & 1; }\n' >/tmp/a4.c
+          gcc -O2 -Wl,-z,now -o /tmp/a4-debian /tmp/a4.c
+          if dist/synology/check-symbols.sh "$sysroot" /tmp/a4-debian; then
+            echo "::error::check-symbols.sh passed a program that needs arc4random"
+            exit 1
+          fi
+          if /opt/dsm/x86_64-pc-linux-gnu/bin/x86_64-pc-linux-gnu-gcc -O2 -o /tmp/a4-dsm /tmp/a4.c \
+              2>/dev/null; then
+            echo "::error::the DSM toolchain links arc4random"
+            exit 1
+          fi
+          printf 'int main(void) { return 0; }\n' >/tmp/ok.c
+          /opt/dsm/x86_64-pc-linux-gnu/bin/x86_64-pc-linux-gnu-gcc -O2 -Wl,-z,now -o /tmp/ok-dsm \
+            /tmp/ok.c
+          dist/synology/check-symbols.sh "$sysroot" /tmp/ok-dsm
+          /tmp/ok-dsm
 
       # Only these: .gitmodules marks them update = none, so other checkouts skip them. The job
       # runs as root in the container, and the workspace (with the submodules' empty folders) is
@@ -126,10 +158,12 @@ jobs:
         uses: actions/cache@v6
         with:
           path: components
-          key: synology-sources-${{ hashFiles('vendor-commits', 'dist/synology/build-sources.sh', 'dist/synology/vendor-version.sh') }}
+          key: synology-sources-${{ hashFiles('vendor-commits', 'dist/synology/build-sources.sh', 'dist/synology/vendor-version.sh', 'dist/synology/dsm-toolchain.sh', 'dist/synology/check-symbols.sh') }}
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          DSM_TOOLCHAIN: /opt/dsm/x86_64-pc-linux-gnu
         run: dist/synology/build-sources.sh components
 
       - name: Versions
@@ -205,7 +239,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends xz-utils librsvg2-bin shellcheck jq \
-            python3
+            python3 binutils curl ca-certificates
 
       - name: Check the scripts
         run: |
@@ -230,6 +264,28 @@ jobs:
             artifacts/components-synology-x86_64 spk
           tar -tvf spk/*.spk
           tar -xOf spk/*.spk INFO
+
+      - name: Cache the DSM toolchain
+        uses: actions/cache@v6
+        with:
+          path: /opt/dsm
+          key: dsm-toolchain-${{ hashFiles('dist/synology/dsm-toolchain.sh') }}
+
+      - name: Fetch the DSM toolchain
+        run: dist/synology/dsm-toolchain.sh /opt/dsm
+
+      # Every ELF file in the package, Helios's own binary too, against DSM's libraries.
+      - name: Check the package's programs against DSM's libraries
+        run: |
+          mkdir -p /tmp/spk/package
+          tar -xf spk/*.spk -C /tmp/spk
+          tar -xJf /tmp/spk/package.tgz -C /tmp/spk/package
+          files=$(find /tmp/spk/package -type f -exec sh -c \
+            'head -c 4 "$1" | grep -q "ELF" && echo "$1"' _ {} \;)
+          test -n "$files"
+          # shellcheck disable=SC2086 # one path per word
+          dist/synology/check-symbols.sh /opt/dsm/x86_64-pc-linux-gnu/x86_64-pc-linux-gnu/sys-root \
+            $files
 
       - name: Check the catalog
         run: |
