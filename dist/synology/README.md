@@ -8,10 +8,25 @@ build and update, model and platform, from DSM's files; on without a config sect
 Control API's GetDevice returns it). It isn't signed by Synology; it runs as its
 own unprivileged user (`helios`), which DSM 7 allows for packages from other publishers.
 
-The Synology workflow (`.github/workflows/synology.yml`) builds it on Debian 12, which has DSM
-7.2's glibc (2.36): Helios for x86_64, and FFmpeg, nginx with its RTMP module, and SoftHSM2 from
-source (`build-sources.sh`, below). Nothing from Debian goes into the package: each program
-needs only glibc and `libgcc_s`, which DSM has. `build-spk.sh` packs them.
+The Synology workflow (`.github/workflows/synology.yml`) builds Helios for x86_64 against glibc
+2.36, and FFmpeg, nginx with its RTMP module, and SoftHSM2 from source (`build-sources.sh`,
+below) with Synology's DSM 7.2 toolchain. `build-spk.sh` packs them. Each program needs only
+glibc and `libgcc_s`, which DSM has, and `check-symbols.sh` checks every program in the package
+against DSM's own copies of them.
+
+## The DSM toolchain
+
+`dsm-toolchain.sh` fetches Synology's toolchain for DSM 7.2 build 72806 (DSM 7.2.2) and the
+geminilake platform, pinned by size and SHA-256: GCC 12.2.0, and a sysroot with DSM's glibc,
+libstdc++ and headers. The toolchains for geminilake (DS220+) and v1000 (DS1621+) have the same
+compilers, libraries and headers (they differ only in the kernel's configuration header), so one
+builds for both. A new DSM build's toolchain is a new pin in the script.
+
+It matters because DSM's glibc isn't quite upstream's: it's 2.36, but built without
+`arc4random`, `arc4random_buf` and `arc4random_uniform`. 0.30.0 built the programs on Debian 12,
+whose GCC's libstdc++ uses `arc4random`: its `libsofthsm2.so`, linked with `-z now`, didn't load
+on DSM, so Helios couldn't open its token and didn't start. The toolchain's libstdc++ was built
+against DSM's glibc and doesn't use it; `check-symbols.sh` would catch another such symbol.
 
 ## Vendored sources
 
@@ -37,20 +52,22 @@ statically into SRT, nginx and SoftHSM2:
 - **nginx** has the RTMP module built in, and only what Helios uses: the RTMP server, and the
   HTTP server for its statistics page (no rewrite, gzip or auth_basic, so no PCRE, zlib or
   libcrypt).
-- **SoftHSM2** uses OpenSSL and the file object store; its copies of OpenSSL and libstdc++ are
-  private to `libsofthsm2.so`.
+- **SoftHSM2** uses OpenSSL and the file object store; its copies of OpenSSL and libstdc++ (the
+  DSM toolchain's) are private to `libsofthsm2.so`.
 
 Each program's licences are in the package (`<program>/copyright/`) and its versions in
 `<program>/VERSIONS`. The corresponding source of each, FFmpeg's GPL included, is this
 repository at the release's tag with its `vendor/` submodules.
 
 `.gitmodules` marks them `update = none`, so clones and other checkouts (CI's included) skip
-them. To build by hand on Debian 12 (about 8 minutes on 8 cores, most of it FFmpeg):
+them. To build by hand on x86_64 Debian 12 (about 8 minutes on 8 cores, most of it FFmpeg; the
+toolchain is 125 MB to download, 486 MB unpacked):
 
 ```sh
 git submodule update --init --depth 1 --checkout vendor/openssl vendor/nginx \
     vendor/nginx-rtmp-module vendor/SoftHSMv2 vendor/FFmpeg vendor/x264 vendor/srt
-dist/synology/build-sources.sh components
+dist/synology/dsm-toolchain.sh /opt/dsm
+DSM_TOOLCHAIN=/opt/dsm/x86_64-pc-linux-gnu dist/synology/build-sources.sh components
 ```
 
 To update one, check out the new release's tag in it and commit the submodule, for example:

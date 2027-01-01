@@ -1,24 +1,49 @@
 #!/bin/sh
 # Builds the programs the Synology package bundles from the sources in vendor/ (git submodules,
 # pinned to their releases): FFmpeg (with x264 and SRT), nginx with its RTMP module, and SoftHSM2,
-# all with OpenSSL 3.5 LTS built from vendor/ too and linked statically. Run it on Debian 12
-# (glibc 2.36, DSM 7.2's): the results need only glibc, and libgcc_s, and nothing from Debian
-# goes into the package.
+# all with OpenSSL 3.5 LTS built from vendor/ too and linked statically. It builds with
+# Synology's DSM 7.2 toolchain (dsm-toolchain.sh): its GCC, and a sysroot with DSM's own glibc
+# and libstdc++, so the results only use what DSM's libraries have. They need only glibc and
+# libgcc_s, and check-symbols.sh checks each against the sysroot. Run it on x86_64 Linux with
+# glibc 2.36 or newer (Debian 12): the toolchain's programs run there, so configure's tests do.
 #
-#   build-sources.sh OUT
+#   DSM_TOOLCHAIN=DIR/x86_64-pc-linux-gnu build-sources.sh OUT
 #
 # Writes OUT/ffmpeg (bin/ffmpeg, bin/ffprobe), OUT/nginx (bin/nginx, with the RTMP module built
 # in) and OUT/softhsm2 (lib/libsofthsm2.so, bin/softhsm2-util), each with copyright/<project> and
 # VERSIONS, the layout build-spk.sh packs. The submodules must be checked out first:
 #   git submodule update --init --depth 1 --checkout vendor/openssl vendor/nginx \
 #       vendor/nginx-rtmp-module vendor/SoftHSMv2 vendor/FFmpeg vendor/x264 vendor/srt
-# Needs a C and C++ compiler, make, perl, autoconf, automake, libtool, pkg-config, cmake and nasm.
+# Needs make, perl, autoconf, automake, libtool, pkg-config, cmake, nasm and objdump (the
+# compilers are the toolchain's).
 set -eu
 
 out=$1
 here=$(cd "$(dirname "$0")" && pwd)
 vendor=$(cd "$here/../../vendor" && pwd)
 jobs=$(nproc)
+
+# The DSM toolchain: everything is compiled and linked with it, never with the build system's
+# compilers, whose libstdc++ and glibc headers are Debian's (0.30.0's libsofthsm2.so took
+# arc4random from Debian's libstdc++, and didn't load on DSM).
+toolchain=${DSM_TOOLCHAIN:?set DSM_TOOLCHAIN to the DSM toolchain (dsm-toolchain.sh)}
+toolchain=$(cd "$toolchain" && pwd)
+host=x86_64-pc-linux-gnu
+sysroot=$toolchain/$host/sys-root
+if [ ! -x "$toolchain/bin/$host-gcc" ] || [ ! -d "$sysroot" ]; then
+    echo "build-sources.sh: $toolchain isn't the DSM toolchain" >&2
+    exit 1
+fi
+PATH=$toolchain/bin:$PATH
+CC=$host-gcc
+CXX=$host-g++
+AR=$host-ar
+RANLIB=$host-ranlib
+NM=$host-nm
+STRIP=$host-strip
+export PATH CC CXX AR RANLIB NM STRIP
+# Only the .pc files of what's built here: none of the build system's libraries.
+export PKG_CONFIG_LIBDIR=/nonexistent
 
 # Where the package's files are on the NAS. OpenSSL's directory doesn't exist there, so it never
 # reads DSM's openssl.cnf (or anything else) at start.
@@ -66,7 +91,8 @@ echo "== x264 $(version_of x264)"
 cp -R "$vendor/x264" "$work/x264"
 (
     cd "$work/x264"
-    ./configure --prefix="$deps" --enable-static --enable-pic --disable-cli --disable-opencl \
+    ./configure --prefix="$deps" --host="$host" --cross-prefix="$host-" \
+        --enable-static --enable-pic --disable-cli --disable-opencl \
         --disable-lavf --disable-swscale --disable-ffms --disable-gpac --disable-lsmash \
         --extra-cflags="$cflags" --extra-ldflags="$ldflags"
     make -s -j"$jobs"
@@ -75,6 +101,8 @@ cp -R "$vendor/x264" "$work/x264"
 
 echo "== SRT $(version_of srt)"
 cmake -S "$vendor/srt" -B "$work/srt-build" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_AR="$(command -v "$AR")" \
+    -DCMAKE_RANLIB="$(command -v "$RANLIB")" \
     -DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_C_FLAGS="$cflags" -DCMAKE_CXX_FLAGS="$cflags" \
     -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DENABLE_APPS=OFF -DENABLE_ENCRYPTION=ON \
@@ -83,7 +111,7 @@ cmake -S "$vendor/srt" -B "$work/srt-build" -DCMAKE_BUILD_TYPE=Release \
 cmake --build "$work/srt-build" -j "$jobs"
 cmake --install "$work/srt-build"
 # SRT is C++: FFmpeg (C) links it with srt.pc's libraries, so libstdc++ comes in as its static
-# library (DSM's may be older than Debian 12's).
+# library (the toolchain's, built for DSM's glibc; DSM has no libstdc++ for packages to rely on).
 sed -i 's/-lstdc++/-l:libstdc++.a/g' "$deps/lib/pkgconfig/srt.pc"
 grep -q -- '-l:libstdc++.a' "$deps/lib/pkgconfig/srt.pc" \
     || { echo "build-sources.sh: srt.pc doesn't name libstdc++" >&2; exit 1; }
@@ -100,8 +128,10 @@ cp -R "$vendor/FFmpeg" "$work/ffmpeg"
 mkdir -p "$work/ffmpeg-build"
 (
     cd "$work/ffmpeg-build"
-    PKG_CONFIG_PATH="$deps/lib/pkgconfig:$ssl/lib/pkgconfig" "$work/ffmpeg/configure" \
+    PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig:$ssl/lib/pkgconfig" "$work/ffmpeg/configure" \
         --prefix="$work/ffmpeg-install" --pkg-config-flags=--static \
+        --enable-cross-compile --cross-prefix="$host-" --arch=x86_64 --target-os=linux \
+        --pkg-config=pkg-config \
         --disable-autodetect --disable-shared --enable-static --enable-pic \
         --enable-gpl --enable-version3 --enable-libx264 --enable-libsrt \
         --disable-ffplay --disable-doc --disable-debug \
@@ -112,7 +142,7 @@ mkdir -p "$work/ffmpeg-build"
 )
 mkdir -p "$out/ffmpeg/bin"
 cp "$work/ffmpeg-install/bin/ffmpeg" "$work/ffmpeg-install/bin/ffprobe" "$out/ffmpeg/bin/"
-strip "$out/ffmpeg/bin/ffmpeg" "$out/ffmpeg/bin/ffprobe"
+"$STRIP" "$out/ffmpeg/bin/ffmpeg" "$out/ffmpeg/bin/ffprobe"
 
 # nginx with the RTMP module compiled in. The HTTP server stays for the RTMP statistics page
 # (nginx.conf.in); rewrite, gzip and auth_basic go, so it needs neither PCRE, zlib nor libcrypt.
@@ -121,6 +151,7 @@ cp -R "$vendor/nginx" "$work/nginx"
 (
     cd "$work/nginx"
     ./auto/configure \
+        --with-cc="$CC" \
         --prefix="$target/nginx" \
         --sbin-path="$target/nginx/bin/nginx" \
         --error-log-path=stderr \
@@ -135,11 +166,12 @@ cp -R "$vendor/nginx" "$work/nginx"
 )
 mkdir -p "$out/nginx/bin"
 cp "$work/nginx/objs/nginx" "$out/nginx/bin/nginx"
-strip "$out/nginx/bin/nginx"
+"$STRIP" "$out/nginx/bin/nginx"
 
 # SoftHSM2 with the OpenSSL backend and the file object store (the token in var/tokens). The
 # OpenSSL in libsofthsm2.so stays private to it (--exclude-libs), so nothing that loads the
-# module sees its symbols. libstdc++ is linked in too, as DSM's may be older than Debian 12's:
+# module sees its symbols. libstdc++ is linked in too (the toolchain's), as DSM has none for
+# packages to rely on:
 # libtool links C++ libraries with -nostdlib and its own list of runtime libraries (postdeps),
 # ignoring -static-libstdc++, so the list names the static library instead.
 echo "== SoftHSM2 $(version_of SoftHSMv2)"
@@ -147,7 +179,7 @@ cp -R "$vendor/SoftHSMv2" "$work/softhsm"
 (
     cd "$work/softhsm"
     sh ./autogen.sh
-    ./configure --prefix="$target/softhsm2" --libdir="$target/softhsm2/lib" \
+    ./configure --host="$host" --prefix="$target/softhsm2" --libdir="$target/softhsm2/lib" \
         --sysconfdir=/var/packages/helios/etc --localstatedir=/var/packages/helios/var \
         --with-crypto-backend=openssl --with-openssl="$ssl" \
         --disable-gost --disable-p11-kit --disable-static \
@@ -170,8 +202,8 @@ cp -R "$vendor/SoftHSMv2" "$work/softhsm"
 mkdir -p "$out/softhsm2/bin" "$out/softhsm2/lib"
 cp "$work/softhsm-install$target/softhsm2/lib/softhsm/libsofthsm2.so" "$out/softhsm2/lib/"
 cp "$work/softhsm-install$target/softhsm2/bin/softhsm2-util" "$out/softhsm2/bin/"
-strip --strip-unneeded "$out/softhsm2/lib/libsofthsm2.so"
-strip "$out/softhsm2/bin/softhsm2-util"
+"$STRIP" --strip-unneeded "$out/softhsm2/lib/libsofthsm2.so"
+"$STRIP" "$out/softhsm2/bin/softhsm2-util"
 
 # Licences and versions.
 mkdir -p "$out/ffmpeg/copyright" "$out/nginx/copyright" "$out/softhsm2/copyright"
@@ -201,17 +233,6 @@ cp "$vendor/SoftHSMv2/LICENSE" "$out/softhsm2/copyright/softhsm2"
     echo "openssl $(version_of openssl) (vendor/openssl, static)"
 } >"$out/softhsm2/VERSIONS"
 
-# Each must need only glibc (DSM 7.2 has 2.36, as Debian 12) and libgcc_s, which DSM has and
-# Helios needs too.
-status=0
-for f in "$out/ffmpeg/bin/ffmpeg" "$out/ffmpeg/bin/ffprobe" "$out/nginx/bin/nginx" \
-    "$out/softhsm2/bin/softhsm2-util" "$out/softhsm2/lib/libsofthsm2.so"; do
-    for lib in $(objdump -p "$f" | awk '/NEEDED/ {print $2}'); do
-        case "$lib" in
-        libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | librt.so.1 | libgcc_s.so.1 | \
-            ld-linux-x86-64.so.2) ;;
-        *) echo "build-sources.sh: $f needs $lib" >&2; status=1 ;;
-        esac
-    done
-done
-exit $status
+# Each must need only glibc and libgcc_s, and only the symbols DSM's copies export.
+"$here/check-symbols.sh" "$sysroot" "$out/ffmpeg/bin/ffmpeg" "$out/ffmpeg/bin/ffprobe" \
+    "$out/nginx/bin/nginx" "$out/softhsm2/bin/softhsm2-util" "$out/softhsm2/lib/libsofthsm2.so"
