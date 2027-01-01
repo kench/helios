@@ -1,11 +1,22 @@
-//! What the gps module knows, and when it reports it (LLD 10, sections 5 and 6).
+//! What the gps module knows, and when it reports it (LLD 10, sections 5 and 6; LLD 18,
+//! section 4).
 //!
-//! [`State`] folds gpsd's messages into the latest fix, receivers and satellites. [`Schedule`]
-//! decides when that's worth a shadow update: at once when gpsd comes or goes, a receiver comes
-//! or goes, or the fix mode changes; while moving, every [`MOVE_DISTANCE_M`] but at most every
-//! [`MOVE_INTERVAL`]; while still, every [`STILL_INTERVAL`].
+//! [`State`] folds gpsd's messages into the latest fix, receivers and satellites, and judges the
+//! fix with a [`Gate`]: `good` or `poor`. [`Schedule`] decides when that's worth a shadow update:
+//! at once when gpsd comes or goes, a receiver comes or goes, or the fix mode changes; while
+//! moving, every [`MOVE_DISTANCE_M`] but at most every [`MOVE_INTERVAL`]; while still, every
+//! [`STILL_INTERVAL`].
+//!
+//! Moving needs more than a new position, because a receiver with a poor view of the sky reports
+//! confident fixes that wander by hundreds of metres (multipath, seen on the Raspberry Pi 5 on
+//! 2027-01-01: 3D fixes, HDOP 1.2, an error estimate of 6 m, and 39 "moving" reports in half an
+//! hour from a device that stood still). A move counts only when the fix is `good`, it's more than
+//! twice the fixes' own error estimates, and the track over the last [`TRAIL_WINDOW`] is
+//! straight: at least [`MOVE_DISTANCE_M`] from where it started and at least [`STRAIGHT_SHARE`]
+//! of the way travelled. A wandering fix goes back and forth, so it fails the last test even when
+//! it passes the others.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
@@ -20,6 +31,54 @@ pub(crate) const MOVE_DISTANCE_M: f64 = 25.0;
 pub(crate) const MOVE_INTERVAL: Duration = Duration::from_secs(10);
 /// How often a device that isn't moving reports (owner, 2026-11-22: once an hour).
 pub(crate) const STILL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// How far back the track is checked for a move.
+pub(crate) const TRAIL_WINDOW: Duration = Duration::from_secs(60);
+/// How far apart the track's points are: far enough apart that a receiver's second-to-second
+/// jitter doesn't count as distance travelled.
+pub(crate) const TRAIL_STEP: Duration = Duration::from_secs(10);
+/// How much of the way travelled over [`TRAIL_WINDOW`] must be net progress for a move.
+pub(crate) const STRAIGHT_SHARE: f64 = 0.5;
+/// How many of the satellites in the fix must be strong for it to be `good`.
+pub(crate) const STRONG_SHARE: f64 = 0.5;
+
+/// When a fix is `good` (LLD 18, section 4; owner, 2027-01-01): at least [`Gate::min_strong`]
+/// satellites in the fix with a signal of [`Gate::min_signal_dbhz`] or more, at least
+/// [`STRONG_SHARE`] of the fix's satellites that strong, and HDOP at most [`Gate::max_hdop`].
+/// Anything else, including a receiver that doesn't report signals or HDOP, is `poor`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Gate {
+    pub(crate) min_signal_dbhz: f64,
+    pub(crate) min_strong: u32,
+    pub(crate) max_hdop: f64,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            min_signal_dbhz: 25.0,
+            min_strong: 4,
+            max_hdop: 2.0,
+        }
+    }
+}
+
+/// How far a fix can be trusted, by [`Gate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Quality {
+    /// Passes the gate.
+    Good,
+    /// Doesn't: it's reported, but it doesn't count as a move.
+    Poor,
+}
+
+impl Quality {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Poor => "poor",
+        }
+    }
+}
 
 /// A fix's mode, as reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +180,9 @@ struct Satellites {
     visible: Option<u32>,
     hdop: Option<f64>,
     pdop: Option<f64>,
+    /// The signals of the satellites in the fix, dB-Hz (0 when gpsd gave none), from the last
+    /// report that listed them.
+    used_signals: Option<Vec<f64>>,
 }
 
 impl Satellites {
@@ -129,6 +191,35 @@ impl Satellites {
         self.visible = sky.visible.or(self.visible);
         self.hdop = sky.hdop.or(self.hdop);
         self.pdop = sky.pdop.or(self.pdop);
+        if let Some(satellites) = &sky.satellites {
+            self.used_signals = Some(
+                satellites
+                    .iter()
+                    .filter(|satellite| satellite.used)
+                    .map(|satellite| satellite.ss.filter(|ss| ss.is_finite()).unwrap_or(0.0))
+                    .collect(),
+            );
+        }
+    }
+
+    /// The fix's quality by `gate`.
+    fn quality(&self, gate: &Gate) -> Quality {
+        let Some(signals) = &self.used_signals else {
+            return Quality::Poor;
+        };
+        let used = signals.len();
+        let strong = signals
+            .iter()
+            .filter(|ss| **ss >= gate.min_signal_dbhz)
+            .count();
+        #[allow(clippy::cast_precision_loss)] // satellite counts are small
+        let share_ok = strong as f64 >= STRONG_SHARE * used as f64;
+        let hdop_ok = self.hdop.is_some_and(|hdop| hdop <= gate.max_hdop);
+        if strong >= gate.min_strong as usize && share_ok && hdop_ok {
+            Quality::Good
+        } else {
+            Quality::Poor
+        }
     }
 
     fn json(&self) -> Option<Value> {
@@ -170,10 +261,12 @@ pub(crate) struct State {
     since: SystemTime,
     /// `[modules.gps] device`, and whether gpsd opened it when last asked.
     device: Option<(String, Result<(), String>)>,
+    /// What makes a fix `good`.
+    gate: Gate,
 }
 
 impl State {
-    pub(crate) fn new(now: SystemTime) -> Self {
+    pub(crate) fn new(now: SystemTime, gate: Gate) -> Self {
         Self {
             connected: false,
             receivers: BTreeMap::new(),
@@ -181,6 +274,7 @@ impl State {
             mode: Mode::None,
             since: now,
             device: None,
+            gate,
         }
     }
 
@@ -280,6 +374,17 @@ impl State {
         self.fix().map(|(_, _, fix)| (fix.lat, fix.lon))
     }
 
+    /// The current fix's quality, if there's a fix.
+    pub(crate) fn quality(&self) -> Option<Quality> {
+        self.fix()
+            .map(|(_, known, _)| known.satellites.quality(&self.gate))
+    }
+
+    /// The current fix's estimated horizontal error, metres.
+    fn eph(&self) -> Option<f64> {
+        self.fix().and_then(|(_, _, fix)| fix.eph_m)
+    }
+
     /// What decides an immediate report: gpsd, the receivers, the mode, and whether satellites
     /// are known (gpsd sends the first SKY just after the first TPV; without this, a still device
     /// would report its satellites only an hour later).
@@ -330,7 +435,14 @@ impl State {
         out.insert("receivers".into(), Value::Array(receivers));
         match self.fix() {
             Some((_, known, fix)) => {
-                out.insert("fix".into(), fix.json());
+                let mut reported = fix.json();
+                if let Value::Object(fields) = &mut reported {
+                    fields.insert(
+                        "quality".into(),
+                        json!(known.satellites.quality(&self.gate).as_str()),
+                    );
+                }
+                out.insert("fix".into(), reported);
                 if let Some(satellites) = known.satellites.json() {
                     out.insert("satellites".into(), satellites);
                 }
@@ -374,10 +486,13 @@ pub(crate) fn distance_m((lat1, lon1): (f64, f64), (lat2, lon2): (f64, f64)) -> 
     2.0 * EARTH_RADIUS_M * a.sqrt().asin()
 }
 
-/// When the last report went out, and what it said.
+/// When the last report went out, what it said, and the recent track.
 #[derive(Debug, Default)]
 pub(crate) struct Schedule {
     last: Option<Sent>,
+    /// `good` positions, at least [`TRAIL_STEP`] apart, reaching back [`TRAIL_WINDOW`] (and the
+    /// one just before it). Emptied when the fix is lost or isn't `good`.
+    trail: VecDeque<(Instant, (f64, f64))>,
 }
 
 /// gpsd connected, the receivers, the mode, satellites known, the configured receiver added.
@@ -388,6 +503,7 @@ struct Sent {
     at: Instant,
     key: Key,
     position: Option<(f64, f64)>,
+    eph: Option<f64>,
 }
 
 impl Schedule {
@@ -406,10 +522,59 @@ impl Schedule {
         }
         match (last.position, state.position()) {
             (Some(then), Some(position)) => {
-                elapsed >= MOVE_INTERVAL && distance_m(then, position) >= MOVE_DISTANCE_M
+                let errors = last.eph.unwrap_or(0.0).max(state.eph().unwrap_or(0.0));
+                elapsed >= MOVE_INTERVAL
+                    && state.quality() == Some(Quality::Good)
+                    && distance_m(then, position) >= MOVE_DISTANCE_M.max(2.0 * errors)
+                    && self.straight(position, now)
             }
             _ => false,
         }
+    }
+
+    /// Adds `state`'s position to the track, if it's `good` and [`TRAIL_STEP`] has passed since
+    /// the last point; forgets the track when the fix is lost or isn't `good`.
+    pub(crate) fn observe(&mut self, state: &State, now: Instant) {
+        let position = state
+            .position()
+            .filter(|_| state.quality() == Some(Quality::Good));
+        let Some(position) = position else {
+            self.trail.clear();
+            return;
+        };
+        let spaced = self
+            .trail
+            .back()
+            .is_none_or(|(at, _)| now.saturating_duration_since(*at) >= TRAIL_STEP);
+        if spaced {
+            self.trail.push_back((now, position));
+        }
+        while self
+            .trail
+            .get(1)
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= TRAIL_WINDOW)
+        {
+            self.trail.pop_front();
+        }
+    }
+
+    /// Whether the track over the last [`TRAIL_WINDOW`] to `position` is a move: far enough
+    /// from where it started, and not back and forth.
+    fn straight(&self, position: (f64, f64), now: Instant) -> bool {
+        let Some(&(start, first)) = self.trail.front() else {
+            return false;
+        };
+        if now.saturating_duration_since(start) < TRAIL_WINDOW {
+            return false;
+        }
+        let mut travelled = 0.0;
+        let mut previous = first;
+        for &(_, point) in self.trail.iter().skip(1).chain([(now, position)].iter()) {
+            travelled += distance_m(previous, point);
+            previous = point;
+        }
+        let net = distance_m(first, position);
+        net >= MOVE_DISTANCE_M && net >= STRAIGHT_SHARE * travelled
     }
 
     /// When a report is next due with no new message: the still interval.
@@ -424,6 +589,7 @@ impl Schedule {
             at: now,
             key: state.key(),
             position: state.position(),
+            eph: state.eph(),
         });
     }
 }

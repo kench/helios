@@ -335,6 +335,15 @@ The position, from gpsd.
 
 - **The `gps` shadow** has the full fix. It's updated at once when the fix is gained or lost,
   every 25 m (at most every 10 s) while moving, and once an hour while still.
+- **Fix quality (LLD 18):** each fix is `good` or `poor` (`fix.quality`). A `good` fix has at
+  least `min_strong_satellites` (4) satellites at `min_signal_dbhz` (25 dB-Hz) or more, at least
+  half of its satellites that strong, and HDOP at most `max_hdop` (2). A receiver that doesn't
+  report signals or HDOP gives `poor` fixes.
+- **What counts as moving:** a `good` fix, more than 25 m and more than twice the fixes' error
+  estimates from the last report, on a track that's straight over the last minute: at least
+  25 m from where it was a minute ago, and at least half the way it travelled. A fix that wanders
+  back and forth behind a window (multipath) stays on the hourly schedule, and a real move is
+  reported about a minute after it starts.
 - **`device`:** names a receiver for gpsd to open through its control socket, at start and
   whenever gpsd loses it. Use it for USB serial bridges that gpsd's hotplug rules don't know.
 - **Needs:** gpsd running. The package's `gpsd.socket` drop-in opens its control socket to Helios.

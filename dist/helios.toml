@@ -115,6 +115,7 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # The position, from gpsd (LLD 10): needs a Helios built with --features module-gps (the boards'
 # package) and gpsd running. Reports the full fix in the gps shadow: at once when the fix is
 # gained or lost, every 25 m (at most every 10 s) while moving, and once an hour while still.
+# Only a "good" fix on a straight track counts as moving (LLD 18): see the gate below.
 enabled = false
 # gpsd = "127.0.0.1:2947"   # gpsd's address (IP and port)
 # The receiver gpsd should open, added through gpsd's control socket at start and whenever gpsd
@@ -122,6 +123,11 @@ enabled = false
 # for a receiver gpsd finds by itself.
 # device = "/dev/serial/by-id/usb-Microchip_Technology_Inc._MCP2221_USB-I2C_UART_Combo-if00"
 # control_socket = "/run/gpsd.sock"   # gpsd's (the helios package's gpsd.socket drop-in opens it to helios)
+# When a fix is "good": at least min_strong_satellites in the fix at min_signal_dbhz or more, at
+# least half of the fix's satellites that strong, and HDOP at most max_hdop.
+# min_signal_dbhz = 25.0
+# min_strong_satellites = 4
+# max_hdop = 2.0
 
 [modules.ptz]
 # PTZ cameras on the LAN over VISCA over IP: presets and home. Needs a Helios built with

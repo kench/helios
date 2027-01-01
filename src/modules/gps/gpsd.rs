@@ -93,6 +93,20 @@ pub(crate) struct Sky {
     /// Position dilution of precision.
     #[serde(default)]
     pub(crate) pdop: Option<f64>,
+    /// Each satellite gpsd sees, when this report lists them.
+    #[serde(default)]
+    pub(crate) satellites: Option<Vec<SkySatellite>>,
+}
+
+/// One satellite in a `SKY` report: the parts the fix-quality gate reads.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub(crate) struct SkySatellite {
+    /// Whether the fix uses it.
+    #[serde(default)]
+    pub(crate) used: bool,
+    /// Its signal-to-noise ratio, dB-Hz.
+    #[serde(default)]
+    pub(crate) ss: Option<f64>,
 }
 
 /// One line from gpsd.

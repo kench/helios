@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use super::gpsd::{Message, parse};
-use super::report::{MOVE_INTERVAL, STILL_INTERVAL, distance_m};
+use super::report::{Gate, MOVE_INTERVAL, Quality, STILL_INTERVAL, TRAIL_WINDOW, distance_m};
 use super::*;
 use crate::mqtt::manager::{MqttHandle, Request as MqttRequest};
 use crate::mqtt::shadow::{ShadowHandle, TestReports};
@@ -30,7 +30,7 @@ fn no_usb(_: &str) -> Option<String> {
 }
 
 fn state_after(lines: &[&str]) -> State {
-    let mut state = State::new(SystemTime::UNIX_EPOCH);
+    let mut state = State::new(SystemTime::UNIX_EPOCH, Gate::default());
     state.set_connected(true, SystemTime::UNIX_EPOCH);
     for line in lines {
         state.apply(parse(line), SystemTime::UNIX_EPOCH, &no_usb);
@@ -69,6 +69,23 @@ fn parses_the_classes_it_reads_and_ignores_the_rest() {
         (sky.used, sky.visible, sky.pdop),
         (Some(9), Some(12), Some(1.2))
     );
+    assert_eq!(
+        sky.satellites,
+        Some(vec![gpsd::SkySatellite {
+            used: true,
+            ss: None
+        }])
+    );
+    let Message::Sky(signals) = parse(&sky_with(&[31.5], 1.0)) else {
+        panic!("SKY");
+    };
+    assert_eq!(
+        signals.satellites.unwrap()[0],
+        gpsd::SkySatellite {
+            used: true,
+            ss: Some(31.5)
+        }
+    );
     assert!(gpsd::WATCH.ends_with('\n'));
 }
 
@@ -85,7 +102,7 @@ fn reports_the_full_fix_and_its_satellites() {
         reported["fix"],
         json!({"mode": "3d", "time": "2026-11-22T22:39:43.000Z", "lat": 37.4219983,
                "lon": -122.084, "alt_msl_m": 30.2, "speed_mps": 0.0, "track_deg": 84.6,
-               "climb_mps": 0.0, "eph_m": 17.1, "epv_m": 18.4})
+               "climb_mps": 0.0, "eph_m": 17.1, "epv_m": 18.4, "quality": "poor"})
     );
     assert_eq!(
         reported["satellites"],
@@ -186,8 +203,68 @@ fn measures_distances() {
     assert!((small - 22.4).abs() < 0.5, "{small}");
 }
 
-fn moved(lat: f64) -> String {
-    TPV_3D.replace("37.4219983", &lat.to_string())
+/// A SKY report with the fix's satellites at these signals (dB-Hz), and `hdop`.
+fn sky_with(signals: &[f64], hdop: f64) -> String {
+    let satellites: Vec<Value> = signals
+        .iter()
+        .enumerate()
+        .map(|(prn, ss)| json!({"PRN": prn + 1, "used": true, "ss": ss}))
+        .chain([json!({"PRN": 99, "used": false, "ss": 45.0})])
+        .collect();
+    json!({"class": "SKY", "device": PATH, "hdop": hdop, "uSat": signals.len(),
+           "nSat": signals.len() + 1, "satellites": satellites})
+    .to_string()
+}
+
+/// Six strong satellites and HDOP 0.9: a `good` fix.
+fn open_sky() -> String {
+    sky_with(&[42.0, 40.0, 38.0, 36.0, 33.0, 30.0], 0.9)
+}
+
+/// A 3D fix at a made-up position `north_m` north of [`TPV_3D`]'s, with an error estimate.
+fn fix_at(north_m: f64, eph: f64) -> String {
+    let lat = 37.421_998_3 + north_m / 111_195.0;
+    TPV_3D
+        .replace("37.4219983", &format!("{lat:.9}"))
+        .replace("\"eph\":17.100", &format!("\"eph\":{eph}"))
+}
+
+/// Feeds `state` and `schedule` one fix a second for `seconds`, the fix at `north(second)`, and
+/// returns the seconds (from `start`) at which a report was due, sending each.
+fn drive(
+    state: &mut State,
+    schedule: &mut Schedule,
+    start: Instant,
+    seconds: u64,
+    eph: f64,
+    north: impl Fn(u64) -> f64,
+) -> Vec<u64> {
+    let mut reports = Vec::new();
+    for second in 1..=seconds {
+        let now = start + Duration::from_secs(second);
+        state.apply(
+            parse(&fix_at(north(second), eph)),
+            SystemTime::UNIX_EPOCH,
+            &no_usb,
+        );
+        schedule.observe(state, now);
+        if schedule.due(state, now) {
+            schedule.sent(state, now);
+            reports.push(second);
+        }
+    }
+    reports
+}
+
+/// A state with a `good` fix, reported once at `start`.
+fn reported_good(start: Instant) -> (State, Schedule) {
+    let mut state = state_after(&[DEVICES, &fix_at(0.0, 5.0), &open_sky()]);
+    let mut schedule = Schedule::default();
+    schedule.observe(&state, start);
+    assert!(schedule.due(&state, start), "the first report");
+    schedule.sent(&state, start);
+    state.apply(parse(&open_sky()), SystemTime::UNIX_EPOCH, &no_usb);
+    (state, schedule)
 }
 
 #[tokio::test(start_paused = true)]
@@ -201,19 +278,12 @@ async fn reports_on_its_schedule() {
     assert_eq!(schedule.next(), Some(start + STILL_INTERVAL));
     assert!(!schedule.due(&state, start + Duration::from_secs(1)));
 
-    // Moving 30 m: not before 10 s have passed, then at once.
-    state.apply(parse(&moved(37.4222683)), SystemTime::UNIX_EPOCH, &no_usb);
-    assert!(!schedule.due(&state, start + Duration::from_secs(5)));
-    assert!(schedule.due(&state, start + MOVE_INTERVAL));
-    schedule.sent(&state, start + MOVE_INTERVAL);
-
-    // 20 m more isn't enough; staying put reports after an hour.
-    state.apply(parse(&moved(37.4224483)), SystemTime::UNIX_EPOCH, &no_usb);
-    let later = start + MOVE_INTERVAL;
-    assert!(!schedule.due(&state, later + Duration::from_secs(600)));
-    assert!(schedule.due(&state, later + STILL_INTERVAL));
+    // Staying put reports after an hour.
+    assert!(!schedule.due(&state, start + Duration::from_secs(600)));
+    assert!(schedule.due(&state, start + STILL_INTERVAL));
 
     // Satellites arriving after the fix report at once (gpsd sends SKY just after TPV).
+    let later = start + MOVE_INTERVAL;
     state.apply(parse(SKY_SHORT), SystemTime::UNIX_EPOCH, &no_usb);
     assert!(schedule.due(&state, later + Duration::from_secs(1)));
     schedule.sent(&state, later + Duration::from_secs(1));
@@ -226,6 +296,122 @@ async fn reports_on_its_schedule() {
     // Losing the fix reports at once.
     state.apply(parse(TPV_NONE), SystemTime::UNIX_EPOCH, &no_usb);
     assert!(schedule.due(&state, later + Duration::from_secs(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_a_drive_every_25_m_after_a_minute() {
+    let start = Instant::now();
+    let (mut state, mut schedule) = reported_good(start);
+    // 5 m/s north: the first report once the track covers a minute, then every 10 s (50 m).
+    let reports = drive(&mut state, &mut schedule, start, 120, 5.0, |s| {
+        5.0 * s as f64
+    });
+    assert_eq!(
+        reports.first(),
+        Some(&TRAIL_WINDOW.as_secs()),
+        "{reports:?}"
+    );
+    assert!(
+        reports.windows(2).all(|pair| pair[1] - pair[0] == 10),
+        "{reports:?}"
+    );
+    assert_eq!(reports.len(), 7, "{reports:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fix_wandering_back_and_forth_isnt_a_move() {
+    // As on the Raspberry Pi 5 (2027-01-01): a good-looking fix sweeping 60 m back and forth
+    // along a line, 3 m/s, with an error estimate of 6 m.
+    let start = Instant::now();
+    let (mut state, mut schedule) = reported_good(start);
+    let sweep = |s: u64| {
+        let phase = s % 40;
+        3.0 * if phase < 20 { phase } else { 40 - phase } as f64
+    };
+    let reports = drive(&mut state, &mut schedule, start, 600, 6.0, sweep);
+    assert_eq!(reports, Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn moves_within_the_error_estimate_arent_reported() {
+    // 0.5 m/s with an error estimate of 40 m: 30 m a minute is less than twice the error.
+    let start = Instant::now();
+    let (mut state, mut schedule) = reported_good(start);
+    // It counts once it's 80 m from the last report, twice the error.
+    let reports = drive(&mut state, &mut schedule, start, 170, 40.0, |s| {
+        0.5 * s as f64
+    });
+    assert_eq!(reports, vec![160]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poor_fix_doesnt_count_as_a_move() {
+    let start = Instant::now();
+    let (mut state, mut schedule) = reported_good(start);
+    // Four strong satellites of nine (the Raspberry Pi 5 on 2027-01-01): under half are strong.
+    state.apply(
+        parse(&sky_with(
+            &[37.0, 36.0, 35.0, 34.0, 21.0, 19.0, 17.0, 17.0, 13.0],
+            1.2,
+        )),
+        SystemTime::UNIX_EPOCH,
+        &no_usb,
+    );
+    assert_eq!(state.quality(), Some(Quality::Poor));
+    let reports = drive(&mut state, &mut schedule, start, 300, 5.0, |s| {
+        5.0 * s as f64
+    });
+    assert_eq!(reports, Vec::<u64>::new());
+    assert!(schedule.due(&state, start + STILL_INTERVAL), "still hourly");
+}
+
+#[test]
+fn judges_fixes_by_their_satellites() {
+    let judge = |sky_line: &str| state_after(&[DEVICES, TPV_3D, sky_line]).quality();
+    assert_eq!(judge(&open_sky()), Some(Quality::Good));
+    // Too few strong, too few of the fix strong, HDOP too high, or no signals at all.
+    assert_eq!(
+        judge(&sky_with(&[40.0, 40.0, 40.0], 0.9)),
+        Some(Quality::Poor)
+    );
+    assert_eq!(
+        judge(&sky_with(
+            &[40.0, 40.0, 40.0, 40.0, 20.0, 20.0, 20.0, 20.0, 20.0],
+            0.9
+        )),
+        Some(Quality::Poor)
+    );
+    assert_eq!(judge(&sky_with(&[40.0; 6], 2.5)), Some(Quality::Poor));
+    assert_eq!(judge(SKY_FULL), Some(Quality::Poor), "no ss");
+    assert_eq!(
+        judge(SKY_SHORT),
+        Some(Quality::Poor),
+        "no satellites listed"
+    );
+    // Exactly half strong, and HDOP at the limit, pass.
+    assert_eq!(
+        judge(&sky_with(
+            &[30.0, 30.0, 30.0, 30.0, 10.0, 10.0, 10.0, 10.0],
+            2.0
+        )),
+        Some(Quality::Good)
+    );
+    assert_eq!(state_after(&[DEVICES, TPV_NONE]).quality(), None);
+    // A stricter gate from the settings.
+    let settings: GpsSettings =
+        toml::from_str("min_signal_dbhz = 39.0\nmin_strong_satellites = 4").unwrap();
+    let mut state = State::new(SystemTime::UNIX_EPOCH, settings.gate());
+    state.set_connected(true, SystemTime::UNIX_EPOCH);
+    for line in [DEVICES, TPV_3D, &open_sky()] {
+        state.apply(parse(line), SystemTime::UNIX_EPOCH, &no_usb);
+    }
+    assert_eq!(
+        state.quality(),
+        Some(Quality::Poor),
+        "two satellites at 39 dB-Hz or more"
+    );
+    let reported = Value::Object(state_after(&[DEVICES, TPV_3D, &open_sky()]).reported());
+    assert_eq!(reported["fix"]["quality"], "good");
 }
 
 #[test]
@@ -253,10 +439,16 @@ fn checks_its_settings() {
         module.device,
         Some((PATH.to_owned(), PathBuf::from("/run/gpsd.sock")))
     );
+    assert_eq!(GpsSettings::default().gate(), Gate::default());
     for bad in [
         "device = \"ttyACM0\"",
         "device = \"/dev/a b\"",
         "control_socket = \"gpsd.sock\"",
+        "min_signal_dbhz = -1.0",
+        "min_signal_dbhz = 100.0",
+        "min_strong_satellites = 0",
+        "max_hdop = 0.0",
+        "max_hdop = nan",
     ] {
         assert!(
             toml::from_str::<GpsSettings>(bad).unwrap().check().is_err(),
@@ -332,6 +524,7 @@ async fn reads_gpsd_and_reconnects() {
         backoff: (Duration::from_millis(10), Duration::from_millis(20)),
         device: None,
         readd: READD,
+        gate: Gate::default(),
     });
     assert_eq!(module.name(), "gps");
     let (ctx, mut reports, mut requests) = context();
@@ -400,6 +593,7 @@ async fn reports_unavailable_without_gpsd() {
         backoff: (Duration::from_millis(10), Duration::from_millis(20)),
         device: None,
         readd: READD,
+        gate: Gate::default(),
     };
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -434,6 +628,7 @@ async fn live_gpsd() {
         backoff: (Duration::from_secs(1), Duration::from_secs(2)),
         device: None,
         readd: READD,
+        gate: Gate::default(),
     };
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -539,6 +734,7 @@ async fn adds_its_receiver_on_connect_and_again_when_gpsd_loses_it() {
         backoff: (Duration::from_millis(10), Duration::from_millis(20)),
         device: Some((PATH.to_owned(), socket)),
         readd: Duration::from_millis(200),
+        gate: Gate::default(),
     });
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -603,6 +799,7 @@ async fn a_receiver_gpsd_already_has_is_not_added_again() {
         backoff: (Duration::from_millis(10), Duration::from_millis(20)),
         device: Some((PATH.to_owned(), socket)),
         readd: Duration::from_millis(100),
+        gate: Gate::default(),
     };
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -636,6 +833,7 @@ async fn adds_its_receiver_again_when_gpsd_drops_it_without_saying() {
         backoff: (Duration::from_millis(10), Duration::from_millis(20)),
         device: Some((PATH.to_owned(), socket)),
         readd: Duration::from_millis(100),
+        gate: Gate::default(),
     };
     let (ctx, _reports, _requests) = context();
     let cancel = ctx.cancel.clone();
