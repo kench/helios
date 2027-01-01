@@ -346,7 +346,16 @@ The position, from gpsd.
   reported about a minute after it starts.
 - **`device`:** names a receiver for gpsd to open through its control socket, at start and
   whenever gpsd loses it. Use it for USB serial bridges that gpsd's hotplug rules don't know.
+- **Network position (`[modules.gps.network]`, LLD 18):** off by default. When on, while there's no
+  `good` fix and MQTT is connected, at most every 15 minutes, the module sends the Wi-Fi access
+  points NetworkManager has seen (`nmcli … --rescan no`) and, with `bluetooth = true`, the
+  Bluetooth devices it hears (`bluetoothctl`), as `gps.network_scan` for the cloud to look up.
+  Only fixed addresses are sent (no locally administered Wi-Fi address, no random private
+  Bluetooth address, none of the device's own), never a network's name, no `_nomap` network, at
+  most 20 of each, strongest first. Nothing logs an address.
 - **Needs:** gpsd running. The package's `gpsd.socket` drop-in opens its control socket to Helios.
+  The network position needs NetworkManager and, for Bluetooth, BlueZ; both let any user read
+  what they need.
 
 ## ptz
 

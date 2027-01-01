@@ -838,6 +838,12 @@ fn fix_of(f: &Value) -> Value {
     if mode == "none" {
         return Value::Object(out);
     }
+    // The gps module's judgement (LLD 18); a value the contract doesn't know is left out.
+    put_str(
+        &mut out,
+        "quality",
+        string(f, &["quality"]).filter(|q| ["good", "poor"].contains(q)),
+    );
     put_string(&mut out, "time", string(f, &["time"]).and_then(instant));
     for (from, to) in [
         ("lat", "latitude"),

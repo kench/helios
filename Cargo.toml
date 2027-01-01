@@ -103,7 +103,7 @@ module-stream = ["module-usb", "tokio/process", "tokio/io-util"]
 # The net module (LLD 3): network interfaces, addresses and default routes, over rtnetlink.
 module-net = []
 # The gps module (LLD 10): the position, from gpsd. Boards only.
-module-gps = ["tokio/io-util"]
+module-gps = ["tokio/io-util", "tokio/process"]
 # The ptz module: PTZ cameras on the LAN over VISCA over IP (presets and home). Boards only.
 module-ptz = []
 # The synology module: the NAS's DSM version and model, read from DSM's files. Synology only.

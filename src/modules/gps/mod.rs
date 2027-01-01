@@ -16,8 +16,13 @@
 //! connects, and again every minute while gpsd doesn't have it (unplugged and plugged back in:
 //! gpsd's hotplug rules don't know every USB serial bridge). The helios package's `gpsd.socket`
 //! drop-in lets the `helios` group use the socket.
+//!
+//! With `[modules.gps.network] enabled` (LLD 18), the module also sends a Wi-Fi (and, if asked,
+//! Bluetooth) scan as `gps.network_scan` while it has no `good` fix and MQTT is connected, at most
+//! every 15 minutes ([`network`]), for the cloud to look the device's position up.
 
 pub(crate) mod gpsd;
+pub(crate) mod network;
 pub(crate) mod report;
 
 use std::net::SocketAddr;
@@ -32,7 +37,12 @@ use tokio::time::Instant;
 
 use super::{Module, ModuleContext, ModuleError, ModuleFuture};
 use crate::backoff::Backoff;
+use crate::mqtt::manager::MqttHandle;
+use network::{Commands, NetworkSettings, SystemCommands};
 use report::{Gate, Mode, Schedule, State};
+use std::sync::Arc;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 const MODULE: &str = "gps";
 /// gpsd's control socket (Debian's `gpsd.socket`).
@@ -65,6 +75,8 @@ pub struct GpsSettings {
     min_strong_satellites: u32,
     /// The highest HDOP a `good` fix may have.
     max_hdop: f64,
+    /// `[modules.gps.network]`: the network position's scan (LLD 18).
+    network: NetworkSettings,
 }
 
 impl Default for GpsSettings {
@@ -78,6 +90,7 @@ impl Default for GpsSettings {
             min_signal_dbhz: gate.min_signal_dbhz,
             min_strong_satellites: gate.min_strong,
             max_hdop: gate.max_hdop,
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -111,6 +124,7 @@ impl GpsSettings {
         if !(self.max_hdop.is_finite() && self.max_hdop > 0.0) {
             return Err("modules.gps.max_hdop must be a number above 0".into());
         }
+        self.network.check()?;
         Ok(self.enabled.then_some(self))
     }
 
@@ -139,6 +153,19 @@ pub struct GpsModule {
     readd: Duration,
     /// What makes a fix `good`.
     gate: Gate,
+    /// The network position's scan, and what it runs.
+    network: NetworkSettings,
+    commands: Arc<dyn Commands>,
+}
+
+impl std::fmt::Debug for GpsModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpsModule")
+            .field("address", &self.address)
+            .field("device", &self.device)
+            .field("network", &self.network)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GpsModule {
@@ -150,6 +177,8 @@ impl GpsModule {
             backoff: (Duration::from_secs(1), Duration::from_secs(60)),
             readd: READD,
             gate: settings.gate(),
+            network: settings.network.clone(),
+            commands: Arc::new(SystemCommands),
             device: settings.device.as_ref().map(|device| {
                 (
                     device.to_string_lossy().into_owned(),
@@ -166,7 +195,17 @@ impl Module for GpsModule {
     }
 
     fn run(&self, ctx: ModuleContext) -> ModuleFuture<'_> {
-        Box::pin(self.watch(ctx))
+        Box::pin(async move {
+            let (good, good_rx) = watch::channel(false);
+            let scans = self.scans(
+                ctx.mqtt.clone(),
+                ctx.cancel.clone(),
+                ctx.sysfs.clone(),
+                good_rx,
+            );
+            let (result, ()) = tokio::join!(self.watch(ctx, good), scans);
+            result
+        })
     }
 }
 
@@ -175,6 +214,8 @@ struct Reporter {
     state: State,
     schedule: Schedule,
     mode: Mode,
+    /// Whether the fix is `good` now, for the network scans.
+    good: watch::Sender<bool>,
 }
 
 impl Reporter {
@@ -189,6 +230,8 @@ impl Reporter {
             );
             self.mode = mode;
         }
+        self.good
+            .send_replace(self.state.quality() == Some(report::Quality::Good));
         let now = Instant::now();
         self.schedule.observe(&self.state, now);
         if self.schedule.due(&self.state, now) {
@@ -199,11 +242,61 @@ impl Reporter {
 }
 
 impl GpsModule {
-    async fn watch(&self, ctx: ModuleContext) -> Result<(), ModuleError> {
+    /// Sends a network scan every interval while there's no `good` fix and MQTT is connected,
+    /// the first [`network::FIRST_SCAN`] after the start. Returns at once when it's off.
+    async fn scans(
+        &self,
+        mqtt: MqttHandle,
+        cancel: CancellationToken,
+        sysfs: std::path::PathBuf,
+        good: watch::Receiver<bool>,
+    ) {
+        if !self.network.enabled {
+            return;
+        }
+        let mut next = Instant::now() + network::FIRST_SCAN;
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep_until(next) => {}
+            }
+            next = Instant::now() + self.network.interval();
+            if *good.borrow() || !mqtt.status().borrow().connected {
+                continue;
+            }
+            let scanned = tokio::select! {
+                () = cancel.cancelled() => return,
+                scanned = network::scan(
+                    &self.network,
+                    self.commands.as_ref(),
+                    &sysfs,
+                    SystemTime::now(),
+                ) => scanned,
+            };
+            if let Some(event) = scanned {
+                tracing::info!(
+                    wifi = event.wifi.len(),
+                    bluetooth = event.bluetooth.len(),
+                    "sent a network scan"
+                );
+                match serde_json::to_value(&event) {
+                    Ok(payload) => mqtt.publish_event(MODULE, network::EVENT, payload),
+                    Err(error) => tracing::warn!(%error, "can't encode the network scan"),
+                }
+            }
+        }
+    }
+
+    async fn watch(
+        &self,
+        ctx: ModuleContext,
+        good: watch::Sender<bool>,
+    ) -> Result<(), ModuleError> {
         let mut reporter = Reporter {
             state: State::new(SystemTime::now(), self.gate),
             schedule: Schedule::default(),
             mode: Mode::None,
+            good,
         };
         let mut backoff = Backoff::new(self.backoff.0, self.backoff.1);
         let mut warned = false;
