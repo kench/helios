@@ -525,6 +525,8 @@ async fn reads_gpsd_and_reconnects() {
         device: None,
         readd: READD,
         gate: Gate::default(),
+        network: network::NetworkSettings::default(),
+        commands: Arc::new(network::SystemCommands),
     });
     assert_eq!(module.name(), "gps");
     let (ctx, mut reports, mut requests) = context();
@@ -594,6 +596,8 @@ async fn reports_unavailable_without_gpsd() {
         device: None,
         readd: READD,
         gate: Gate::default(),
+        network: network::NetworkSettings::default(),
+        commands: Arc::new(network::SystemCommands),
     };
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -629,6 +633,8 @@ async fn live_gpsd() {
         device: None,
         readd: READD,
         gate: Gate::default(),
+        network: network::NetworkSettings::default(),
+        commands: Arc::new(network::SystemCommands),
     };
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -735,6 +741,8 @@ async fn adds_its_receiver_on_connect_and_again_when_gpsd_loses_it() {
         device: Some((PATH.to_owned(), socket)),
         readd: Duration::from_millis(200),
         gate: Gate::default(),
+        network: network::NetworkSettings::default(),
+        commands: Arc::new(network::SystemCommands),
     });
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -800,6 +808,8 @@ async fn a_receiver_gpsd_already_has_is_not_added_again() {
         device: Some((PATH.to_owned(), socket)),
         readd: Duration::from_millis(100),
         gate: Gate::default(),
+        network: network::NetworkSettings::default(),
+        commands: Arc::new(network::SystemCommands),
     };
     let (ctx, mut reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -834,6 +844,8 @@ async fn adds_its_receiver_again_when_gpsd_drops_it_without_saying() {
         device: Some((PATH.to_owned(), socket)),
         readd: Duration::from_millis(100),
         gate: Gate::default(),
+        network: network::NetworkSettings::default(),
+        commands: Arc::new(network::SystemCommands),
     };
     let (ctx, _reports, _requests) = context();
     let cancel = ctx.cancel.clone();
@@ -884,4 +896,63 @@ async fn adds_its_receiver_again_when_gpsd_drops_it_without_saying() {
     cancel.cancel();
     assert_eq!(running.await.unwrap(), Ok(()));
     gpsd.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_network_scans_only_without_a_good_fix_and_while_connected() {
+    let mut settings: GpsSettings =
+        toml::from_str("[network]\nenabled = true\nbluetooth = true").unwrap();
+    settings = settings.check().unwrap().unwrap();
+    let mut module = GpsModule::new(&settings);
+    module.commands = Arc::new(network::tests::fake());
+    let (mqtt, mut requests, status) = MqttHandle::for_test();
+    let (good_tx, good) = tokio::sync::watch::channel(false);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let connected = |on: bool| crate::mqtt::manager::MqttStatus {
+        connected: on,
+        ..Default::default()
+    };
+    status.send_replace(connected(true));
+    let scans = tokio::spawn({
+        let cancel = cancel.clone();
+        async move {
+            module
+                .scans(mqtt, cancel, "/nonexistent".into(), good)
+                .await;
+        }
+    });
+
+    // The first scan a minute after the start.
+    tokio::time::sleep(network::FIRST_SCAN - Duration::from_secs(1)).await;
+    assert!(requests.try_recv().is_err(), "not before a minute");
+    let (kind, payload) = next_event(&mut requests).await;
+    assert_eq!(kind, "gps.network_scan");
+    assert_eq!(payload["wifi"].as_array().unwrap().len(), 3);
+    assert_eq!(payload["bluetooth"].as_array().unwrap().len(), 2);
+
+    // A good fix, then no connection: no scans. Then neither: the next interval scans again.
+    good_tx.send_replace(true);
+    tokio::time::sleep(Duration::from_secs(900)).await;
+    assert!(requests.try_recv().is_err(), "a good fix needs no scan");
+    good_tx.send_replace(false);
+    status.send_replace(connected(false));
+    tokio::time::sleep(Duration::from_secs(900)).await;
+    assert!(requests.try_recv().is_err(), "nothing while offline");
+    status.send_replace(connected(true));
+    let (kind, _) = next_event(&mut requests).await;
+    assert_eq!(kind, "gps.network_scan");
+
+    cancel.cancel();
+    scans.await.unwrap();
+}
+
+#[tokio::test]
+async fn doesnt_scan_when_the_network_position_is_off() {
+    let module = GpsModule::new(&GpsSettings::default());
+    let (mqtt, mut requests, _status) = MqttHandle::for_test();
+    let (_good_tx, good) = tokio::sync::watch::channel(false);
+    module
+        .scans(mqtt, Default::default(), "/nonexistent".into(), good)
+        .await;
+    assert!(requests.try_recv().is_err());
 }

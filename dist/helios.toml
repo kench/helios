@@ -129,6 +129,19 @@ enabled = false
 # min_strong_satellites = 4
 # max_hdop = 2.0
 
+[modules.gps.network]
+# The network position (LLD 18): while there's no "good" fix and MQTT is connected, at most every
+# 15 minutes, send the Wi-Fi access points NetworkManager has seen (and Bluetooth devices, if
+# bluetooth = true) as gps.network_scan, for the cloud to look the position up with BeaconDB. Only
+# fixed addresses, no network names, no "_nomap" networks, at most 20 of each. A scan locates the
+# device like a fix does. Off by default; provisioning turns it on for the boards.
+enabled = false
+# bluetooth = false          # also scan for Bluetooth devices (bluetoothctl)
+# interval_s = 900           # between scans, 900 or more
+# bluetooth_scan_s = 20      # how long a Bluetooth scan listens
+# nmcli = "/usr/bin/nmcli"
+# bluetoothctl = "/usr/bin/bluetoothctl"
+
 [modules.ptz]
 # PTZ cameras on the LAN over VISCA over IP: presets and home. Needs a Helios built with
 # --features module-ptz (the boards' package). Cameras are added through the Control API
