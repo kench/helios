@@ -21,7 +21,7 @@ use std::net::IpAddr;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-pub(crate) use credential::Credential;
+pub(crate) use credential::{Credential, CredentialSource};
 
 /// The value a Netgear modem reports for a metric it can't measure (LLD 3, section 9); other
 /// vendors reuse it as the "not available" sentinel.
@@ -137,9 +137,10 @@ pub(crate) struct Hotspot {
     /// The web interface's TCP port.
     #[serde(default = "default_port")]
     pub(crate) port: u16,
-    /// The management credential, when the device needs one to read its details.
+    /// The management credential, when the device needs one to read its details. Plaintext or
+    /// sealed to the device (see [`CredentialSource`]).
     #[serde(default)]
-    pub(crate) credential: Option<Credential>,
+    pub(crate) credential: Option<CredentialSource>,
 }
 
 fn default_port() -> u16 {
@@ -191,12 +192,14 @@ fn valid_host(host: &str) -> bool {
 }
 
 /// Reads each configured `hotspots`'s cellular details over the LAN, binding to the uplink
-/// interface's address so the request leaves through that uplink. Returns a map from interface
-/// name to the report (or an `{"error": ...}` object when the read failed), for the interfaces
-/// that are present in `interfaces`. A hotspot whose interface is absent is skipped.
+/// interface's address so the request leaves through that uplink. `identity` opens any credential
+/// sealed to the device. Returns a map from interface name to the report (or an `{"error": ...}`
+/// object when the read or the credential failed), for the interfaces that are present in
+/// `interfaces`. A hotspot whose interface is absent is skipped.
 pub(crate) async fn collect(
     hotspots: &[Hotspot],
     interfaces: &Map<String, Value>,
+    identity: Option<&tokio::sync::watch::Receiver<crate::identity::manager::IdentityState>>,
 ) -> Map<String, Value> {
     let mut reports = Map::new();
     for hotspot in hotspots {
@@ -204,14 +207,27 @@ pub(crate) async fn collect(
             continue;
         };
         let source = source_address(interface);
+        let credential = match &hotspot.credential {
+            None => None,
+            Some(source) => {
+                // The secret binds to its interface, so a sealed credential can't be replayed for
+                // another uplink. helios-cloud seals with the same additional-authenticated data.
+                let aad = format!("net.cellular.credential {}", hotspot.interface);
+                match source.resolve(identity, aad.as_bytes()).await {
+                    Ok(credential) => Some(credential),
+                    Err(error) => {
+                        reports.insert(
+                            hotspot.interface.clone(),
+                            json!({ "error": format!("credential: {error}") }),
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
         let value = match hotspot.vendor {
             Vendor::Netgear => {
-                let client = netgear::Client::new(
-                    &hotspot.host,
-                    hotspot.port,
-                    source,
-                    hotspot.credential.clone(),
-                );
+                let client = netgear::Client::new(&hotspot.host, hotspot.port, source, credential);
                 match client.fetch().await {
                     Ok(report) => report.to_value(),
                     Err(error) => json!({ "error": error.to_string() }),
@@ -341,7 +357,7 @@ mod tests {
             port: 80,
             credential: None,
         }];
-        let reports = collect(&hotspots, &Map::new()).await;
+        let reports = collect(&hotspots, &Map::new(), None).await;
         assert!(reports.is_empty(), "no interface, nothing polled");
     }
 
@@ -391,8 +407,35 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let reports = collect(&hotspots, &interfaces).await;
+        let reports = collect(&hotspots, &interfaces, None).await;
         assert_eq!(reports["eth1"]["operator"], json!("Example Mobile"));
         assert_eq!(reports["eth1"]["technology"], json!("5G"));
+    }
+
+    #[tokio::test]
+    async fn collect_reports_a_credential_that_cannot_be_opened() {
+        let hotspots = [Hotspot {
+            vendor: Vendor::Netgear,
+            interface: "eth1".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 80,
+            credential: Some(
+                toml::from_str::<CredentialSource>("sealed = { enc = \"AA\", ct = \"BB\" }\n")
+                    .unwrap(),
+            ),
+        }];
+        let interfaces = json!({"eth1": {"ipv4": ["127.0.0.1/8"]}})
+            .as_object()
+            .unwrap()
+            .clone();
+        // With no identity the sealed credential can't be opened: reported as an error, and the
+        // hotspot is not polled.
+        let reports = collect(&hotspots, &interfaces, None).await;
+        assert!(
+            reports["eth1"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("credential")),
+            "{reports:?}"
+        );
     }
 }

@@ -127,6 +127,12 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # [modules.net.cellular.credential]
 # secret = "the-admin-password"  # password-only web login (no user name)
 # username = "admin"             # only for devices that take a user name
+#
+# Or seal the secret to the device (as Wi-Fi passphrases are) so it is never in the clear in
+# config: the Control API seals it to the device's key, bound to "net.cellular.credential <iface>".
+# [modules.net.cellular.credential]
+# username = "admin"             # optional, as above
+# sealed = { enc = "<base64url>", ct = "<base64url>" }
 
 [modules.gps]
 # The position, from gpsd (LLD 10): needs a Helios built with --features module-gps (the boards'

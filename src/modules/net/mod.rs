@@ -429,7 +429,8 @@ impl NetModule {
         if let Some(reports) = fresh {
             return reports;
         }
-        let reports = cellular::collect(&self.settings.cellular, interfaces).await;
+        let reports =
+            cellular::collect(&self.settings.cellular, interfaces, self.identity.as_ref()).await;
         if let Ok(mut cache) = self.cellular_cache.lock() {
             *cache = Some((Instant::now(), reports.clone()));
         }
