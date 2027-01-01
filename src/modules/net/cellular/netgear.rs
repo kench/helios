@@ -18,21 +18,17 @@
 //! admin and Wi-Fi passwords, so the raw document is never logged.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use hyper::header::{CONTENT_TYPE, COOKIE, HOST, HeaderMap, LOCATION, SET_COOKIE, USER_AGENT};
-use hyper::http::request::Builder;
+use hyper::header::{CONTENT_TYPE, COOKIE, HeaderMap, LOCATION, SET_COOKIE};
 use hyper::{Request, StatusCode};
-use hyper_util::rt::TokioIo;
 use serde_json::Value;
-use tokio::net::{TcpSocket, TcpStream, lookup_host};
-use tokio::time::timeout;
 
+use super::http::{self, Exchange, HttpError};
 use super::{CellularReport, Credential, NOT_AVAILABLE, Signal};
-use crate::https::{Limits, USER_AGENT_VALUE};
+use crate::https::Limits;
 
 /// The form's `Content-Type`.
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
@@ -52,12 +48,8 @@ const DEFAULT_LIMITS: Limits = Limits {
 /// A client for one Netgear router.
 #[derive(Debug, Clone)]
 pub(crate) struct Client {
-    host: String,
-    port: u16,
-    authority: String,
-    source: Option<IpAddr>,
+    http: http::Client,
     credential: Option<Credential>,
-    limits: Limits,
 }
 
 impl Client {
@@ -79,18 +71,9 @@ impl Client {
         credential: Option<Credential>,
         limits: Limits,
     ) -> Self {
-        let authority = if port == 80 {
-            host.to_owned()
-        } else {
-            format!("{host}:{port}")
-        };
         Self {
-            host: host.to_owned(),
-            port,
-            authority,
-            source,
+            http: http::Client::new(host, port, source, limits),
             credential,
-            limits,
         }
     }
 
@@ -102,9 +85,7 @@ impl Client {
     /// [`NetgearError`] if the router can't be reached, answers with an error status, doesn't
     /// return valid `model.json`, or rejects the password.
     pub(crate) async fn fetch(&self) -> Result<CellularReport, NetgearError> {
-        let initial = self
-            .send(self.get("/model.json?internalapi=1", None)?)
-            .await?;
+        let initial = self.get("/model.json?internalapi=1", None).await?;
         if !initial.status.is_success() {
             return Err(NetgearError::Status(initial.status));
         }
@@ -116,7 +97,7 @@ impl Client {
         };
 
         tracing::debug!(
-            router = %self.authority,
+            router = %self.http.authority(),
             user = ?credential.username(),
             "logging in to the Netgear router to read cellular details"
         );
@@ -133,7 +114,7 @@ impl Client {
         ]);
         // The body holds the password for the request's lifetime; it is never logged.
         let login = self
-            .send(self.post_form("/Forms/config", cookie.as_deref(), Bytes::from(form))?)
+            .post_form("/Forms/config", cookie.as_deref(), Bytes::from(form))
             .await?;
         if let Some(fresh) = session_cookie(&login.headers) {
             cookie = Some(fresh);
@@ -142,9 +123,7 @@ impl Client {
             return Err(NetgearError::AuthFailed);
         }
 
-        let authed = self
-            .send(self.get("/model.json", cookie.as_deref())?)
-            .await?;
+        let authed = self.get("/model.json", cookie.as_deref()).await?;
         if !authed.status.is_success() {
             return Err(NetgearError::Status(authed.status));
         }
@@ -153,102 +132,30 @@ impl Client {
     }
 
     /// A `GET` for `path`, with the session `cookie` when there is one.
-    fn get(&self, path: &str, cookie: Option<&str>) -> Result<Request<Full<Bytes>>, NetgearError> {
-        self.build(Request::get(path), cookie, None, Bytes::new())
+    async fn get(&self, path: &str, cookie: Option<&str>) -> Result<Exchange, NetgearError> {
+        let mut builder = Request::get(path);
+        if let Some(cookie) = cookie {
+            builder = builder.header(COOKIE, cookie);
+        }
+        Ok(self
+            .http
+            .send(self.http.request(builder, Bytes::new())?)
+            .await?)
     }
 
     /// A form `POST` of `body` to `path`, with the session `cookie` when there is one.
-    fn post_form(
+    async fn post_form(
         &self,
         path: &str,
         cookie: Option<&str>,
         body: Bytes,
-    ) -> Result<Request<Full<Bytes>>, NetgearError> {
-        self.build(Request::post(path), cookie, Some(FORM_CONTENT_TYPE), body)
-    }
-
-    fn build(
-        &self,
-        builder: Builder,
-        cookie: Option<&str>,
-        content_type: Option<&str>,
-        body: Bytes,
-    ) -> Result<Request<Full<Bytes>>, NetgearError> {
-        let mut builder = builder
-            .header(HOST, &self.authority)
-            .header(USER_AGENT, USER_AGENT_VALUE);
-        if let Some(content_type) = content_type {
-            builder = builder.header(CONTENT_TYPE, content_type);
-        }
+    ) -> Result<Exchange, NetgearError> {
+        let mut builder = Request::post(path).header(CONTENT_TYPE, FORM_CONTENT_TYPE);
         if let Some(cookie) = cookie {
             builder = builder.header(COOKIE, cookie);
         }
-        Ok(builder.body(Full::new(body))?)
+        Ok(self.http.send(self.http.request(builder, body)?).await?)
     }
-
-    /// Sends `request` and reads the whole response, within the limits.
-    async fn send(&self, request: Request<Full<Bytes>>) -> Result<Exchange, NetgearError> {
-        timeout(self.limits.total_timeout, self.exchange(request))
-            .await
-            .map_err(|_| NetgearError::Timeout(self.limits.total_timeout))?
-    }
-
-    async fn exchange(&self, request: Request<Full<Bytes>>) -> Result<Exchange, NetgearError> {
-        let tcp = timeout(self.limits.connect_timeout, self.connect())
-            .await
-            .map_err(|_| NetgearError::Timeout(self.limits.connect_timeout))?
-            .map_err(|error| NetgearError::Connect(self.authority.clone(), error))?;
-        let (mut sender, connection) =
-            hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await?;
-        let connection = tokio::spawn(connection);
-        let response = sender.send_request(request).await?;
-        let (parts, body) = response.into_parts();
-        let body = Limited::new(body, self.limits.max_body)
-            .collect()
-            .await
-            .map_err(|error| match error.downcast::<hyper::Error>() {
-                Ok(error) => NetgearError::Http(*error),
-                Err(_) => NetgearError::TooLarge(self.limits.max_body),
-            })?
-            .to_bytes();
-        connection.abort();
-        Ok(Exchange {
-            status: parts.status,
-            headers: parts.headers,
-            body,
-        })
-    }
-
-    /// Opens a TCP connection, bound to the source address when one is set (so the request
-    /// leaves through that uplink).
-    async fn connect(&self) -> io::Result<TcpStream> {
-        let Some(source) = self.source else {
-            return TcpStream::connect((self.host.as_str(), self.port)).await;
-        };
-        let address = lookup_host((self.host.as_str(), self.port))
-            .await?
-            .find(|address| address.is_ipv4() == source.is_ipv4())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "the host has no address in the source address's family",
-                )
-            })?;
-        let socket = if source.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
-        socket.bind(SocketAddr::new(source, 0))?;
-        socket.connect(address).await
-    }
-}
-
-/// A complete response.
-struct Exchange {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Bytes,
 }
 
 /// Why a read failed. No message includes the password or the raw `model.json`.
@@ -259,10 +166,10 @@ pub(crate) enum NetgearError {
     Connect(String, io::Error),
     /// The HTTP exchange failed.
     #[error("HTTP error: {0}")]
-    Http(#[from] hyper::Error),
+    Http(hyper::Error),
     /// The request couldn't be built (a bad path or header).
     #[error("invalid request: {0}")]
-    Request(#[from] hyper::http::Error),
+    Request(hyper::http::Error),
     /// The router answered with an error status.
     #[error("the router answered with status {0}")]
     Status(StatusCode),
@@ -278,6 +185,18 @@ pub(crate) enum NetgearError {
     /// A time limit passed.
     #[error("no response within {} ms", .0.as_millis())]
     Timeout(Duration),
+}
+
+impl From<HttpError> for NetgearError {
+    fn from(error: HttpError) -> Self {
+        match error {
+            HttpError::Connect(authority, source) => NetgearError::Connect(authority, source),
+            HttpError::Http(error) => NetgearError::Http(error),
+            HttpError::Request(error) => NetgearError::Request(error),
+            HttpError::TooLarge(limit) => NetgearError::TooLarge(limit),
+            HttpError::Timeout(after) => NetgearError::Timeout(after),
+        }
+    }
 }
 
 use NetgearError::Malformed;
@@ -426,7 +345,7 @@ mod tests {
     use std::convert::Infallible;
     use std::sync::{Arc, Mutex};
 
-    use http_body_util::Full;
+    use http_body_util::{BodyExt, Full};
     use hyper::body::Incoming;
     use hyper::service::service_fn;
     use hyper::{Response, StatusCode};

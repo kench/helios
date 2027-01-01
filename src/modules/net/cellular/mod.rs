@@ -6,14 +6,17 @@
 //! adapter. To report the operator, the radio access technology and the signal for such an
 //! uplink, Helios asks the hotspot over the LAN in the vendor's own way.
 //!
-//! Each vendor has an adapter that produces a [`CellularReport`]; [`netgear`] is the first
-//! (Nighthawk M6 and M1). The adapters are read-only clients, and their protocols were written
-//! from public documentation, not copied from any GPL-licensed implementation.
+//! Each vendor has an adapter that produces a [`CellularReport`]: [`netgear`] (Nighthawk M6 and
+//! M1) and [`fujisoft`] (+F FS030W), sharing the plain-HTTP client in [`http`]. The adapters are
+//! read-only clients, and their protocols were written from public documentation, not copied from
+//! any GPL-licensed implementation.
 //!
 //! [`Credential`] is the device-agnostic way to hold a hotspot's admin password (or other
 //! management secret); an adapter takes one and never learns how it was stored.
 
 pub(crate) mod credential;
+pub(crate) mod fujisoft;
+pub(crate) mod http;
 pub(crate) mod netgear;
 
 use std::net::IpAddr;
@@ -120,6 +123,8 @@ impl CellularReport {
 pub(crate) enum Vendor {
     /// Netgear Nighthawk (M6, M1): the `model.json` web API ([`netgear`]).
     Netgear,
+    /// Fujisoft +F FS030W: the `ajax_get.cgi` endpoints ([`fujisoft`]). Needs no credential.
+    Fujisoft,
 }
 
 /// `[[modules.net.cellular]]`: one hotspot an uplink reaches the internet through, and how to
@@ -228,6 +233,13 @@ pub(crate) async fn collect(
         let value = match hotspot.vendor {
             Vendor::Netgear => {
                 let client = netgear::Client::new(&hotspot.host, hotspot.port, source, credential);
+                match client.fetch().await {
+                    Ok(report) => report.to_value(),
+                    Err(error) => json!({ "error": error.to_string() }),
+                }
+            }
+            Vendor::Fujisoft => {
+                let client = fujisoft::Client::new(&hotspot.host, hotspot.port, source);
                 match client.fetch().await {
                     Ok(report) => report.to_value(),
                     Err(error) => json!({ "error": error.to_string() }),
@@ -437,5 +449,59 @@ mod tests {
                 .is_some_and(|error| error.contains("credential")),
             "{reports:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn collect_reads_a_fujisoft_hotspot() {
+        use std::convert::Infallible;
+
+        use http_body_util::Full;
+        use hyper::body::{Bytes, Incoming};
+        use hyper::service::service_fn;
+        use hyper::{Request, Response};
+        use hyper_util::rt::TokioIo;
+        use tokio::net::TcpListener;
+
+        // A fake FS030W: the status line on one endpoint, the diagnostics line on the other.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| async move {
+                        let body = if request.uri().query().unwrap_or("").contains("wan_diagnose") {
+                            "-60,-32768,13,-95,-10,"
+                        } else {
+                            "sim_ready,3,10,Example Mobile,home,4,lte,connected,"
+                        };
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(
+                            body.as_bytes(),
+                        ))))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+
+        let hotspots = [Hotspot {
+            vendor: Vendor::Fujisoft,
+            interface: "eth1".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+            // A plaintext credential the FS030W does not need; it resolves but is unused.
+            credential: Some(CredentialSource::Plain(
+                toml::from_str("secret = \"unused\"\n").unwrap(),
+            )),
+        }];
+        let interfaces = json!({"eth1": {"ipv4": ["127.0.0.1/8"]}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let reports = collect(&hotspots, &interfaces, None).await;
+        assert_eq!(reports["eth1"]["operator"], json!("Example Mobile"));
+        assert_eq!(reports["eth1"]["technology"], json!("LTE"));
+        assert_eq!(reports["eth1"]["lte"]["rsrp_dbm"], json!(-95));
     }
 }
