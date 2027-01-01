@@ -111,6 +111,23 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # match = "wwan*"
 # auto = true
 
+# Cellular hotspots (LLD 3, section 9): a mobile hotspot used as an uplink appears to the board
+# as an ordinary Ethernet or Wi-Fi interface, so its operator, technology and signal are read
+# over the LAN from the hotspot's own interface and reported under that interface's `cellular`
+# key in the net shadow. One entry per hotspot. Read at most once a minute; a hotspot that can't
+# be read is reported as its error. The request leaves through the named uplink, so two hotspots
+# can share a LAN address such as 192.168.1.1.
+# [[modules.net.cellular]]
+# vendor = "netgear"             # Netgear Nighthawk M6 (MR6150) or M1 (MR1100): the model.json API
+# interface = "eth1"             # the uplink interface that reaches the hotspot
+# host = "192.168.1.1"           # the hotspot's management address (its default gateway)
+# port = 80                      # the web interface's port (default 80)
+# Some hotspots need the admin password to read their details. The credential is device-agnostic;
+# it is never logged, put in a shadow or passed as a process argument.
+# [modules.net.cellular.credential]
+# secret = "the-admin-password"  # password-only web login (no user name)
+# username = "admin"             # only for devices that take a user name
+
 [modules.gps]
 # The position, from gpsd (LLD 10): needs a Helios built with --features module-gps (the boards'
 # package) and gpsd running. Reports the full fix in the gps shadow: at once when the fix is

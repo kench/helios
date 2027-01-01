@@ -11,6 +11,7 @@
 //! changes are commands, applied by `helios wifi-apply`, [`wifi`]). The change socket is read on its own thread, so registering it with tokio (an `unsafe` operation) isn't
 //! needed.
 
+pub(crate) mod cellular;
 pub mod egress;
 pub(crate) mod netlink;
 pub(crate) mod nl80211;
@@ -53,6 +54,10 @@ const RESYNC: Duration = Duration::from_secs(60);
 /// The step the Wi-Fi signal is reported in, dB.
 const SIGNAL_STEP: i64 = 5;
 
+/// The cellular details last read from the configured hotspots, with when (see
+/// [`NetModule::cellular`]).
+type CellularCache = Arc<std::sync::Mutex<Option<(Instant, Map<String, Value>)>>>;
+
 /// `[modules.net]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -73,6 +78,9 @@ pub struct NetSettings {
     /// `wifi.remove`, `shaping.set`), for a device whose network something else manages, such as a Synology
     /// NAS (DSM). `wifi.list` still answers.
     pub(crate) read_only: bool,
+    /// `[[modules.net.cellular]]`: hotspots an uplink reaches the internet through, whose
+    /// cellular details (operator, technology, signal) are read over the LAN (LLD 3, section 9).
+    pub(crate) cellular: Vec<cellular::Hotspot>,
 }
 
 impl Default for NetSettings {
@@ -84,6 +92,7 @@ impl Default for NetSettings {
             shaping: Vec::new(),
             shaping_delay_ms: shaping::DELAY_MS,
             read_only: false,
+            cellular: Vec::new(),
         }
     }
 }
@@ -107,6 +116,11 @@ impl NetSettings {
             .map_err(|problem| format!("modules.net.shaping: {problem}"))?;
         shaping::check_delay(self.shaping_delay_ms)
             .map_err(|problem| format!("modules.net.shaping_delay_ms: {problem}"))?;
+        for hotspot in &self.cellular {
+            hotspot
+                .check()
+                .map_err(|problem| format!("modules.net.cellular: {problem}"))?;
+        }
         Ok(self.enabled.then_some(self))
     }
 
@@ -159,6 +173,9 @@ pub struct NetModule {
     shaping_store: PathBuf,
     /// What `helios net routes` last did to each uplink's queue.
     shaping_status: PathBuf,
+    /// The cellular details last read from the configured hotspots, with when, so they are
+    /// polled at most once a [`RESYNC`] period rather than on every change (section 9).
+    cellular_cache: CellularCache,
 }
 
 impl NetModule {
@@ -180,6 +197,7 @@ impl NetModule {
             queues: Arc::new(Tc),
             shaping_store: shaping::STORE.into(),
             shaping_status: shaping::STATUS.into(),
+            cellular_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -217,6 +235,7 @@ impl NetModule {
             queues: Arc::new(Tc),
             shaping_store: wifi_dir.join("shaping.json"),
             shaping_status: wifi_dir.join("shaping-status.json"),
+            cellular_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -372,6 +391,13 @@ impl NetModule {
                 interface["public_ipv4"] = checks.report(name);
             }
         }
+        if !self.settings.cellular.is_empty() {
+            for (name, report) in self.cellular(&snapshot.interfaces).await {
+                if let Some(interface) = snapshot.interfaces.get_mut(&name) {
+                    interface["cellular"] = report;
+                }
+            }
+        }
         if let Some(view) = &self.uplink_view {
             let current = uplink_view(&snapshot.interfaces);
             view.send_if_modified(|last| {
@@ -388,6 +414,26 @@ impl NetModule {
             }
         }
         Ok(())
+    }
+
+    /// The configured hotspots' cellular details (section 9), read over the LAN and cached for a
+    /// [`RESYNC`] period so a reporting burst doesn't poll them on every change. A hotspot that
+    /// can't be read is reported as its error, not left out.
+    async fn cellular(&self, interfaces: &Map<String, Value>) -> Map<String, Value> {
+        let fresh = self.cellular_cache.lock().ok().and_then(|cache| {
+            cache
+                .as_ref()
+                .filter(|(at, _)| at.elapsed() < RESYNC)
+                .map(|(_, reports)| reports.clone())
+        });
+        if let Some(reports) = fresh {
+            return reports;
+        }
+        let reports = cellular::collect(&self.settings.cellular, interfaces).await;
+        if let Ok(mut cache) = self.cellular_cache.lock() {
+            *cache = Some((Instant::now(), reports.clone()));
+        }
+        reports
     }
 }
 

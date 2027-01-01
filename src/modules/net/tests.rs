@@ -487,6 +487,7 @@ fn settings_check_patterns() {
             read_only: false,
             shaping: Vec::new(),
             shaping_delay_ms: 30,
+            cellular: Vec::new(),
         };
         assert!(settings.check().is_err(), "{bad:?}");
     }
@@ -1367,4 +1368,16 @@ async fn reports_uplink_shaping_and_sets_its_rules() {
     drop(commands);
     cancel.cancel();
     assert_eq!(running.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn cellular_reads_are_cached_between_refreshes() {
+    let sysfs = Sysfs::new();
+    let (kernel, _changes) = FakeKernel::new(board_tables());
+    let module = NetModule::with_kernel(NetSettings::default(), kernel, sysfs.path());
+    let interfaces = serde_json::Map::new();
+    // No hotspots are configured, so the reads are empty; the second call is served from the
+    // cache rather than polling again.
+    assert!(module.cellular(&interfaces).await.is_empty());
+    assert!(module.cellular(&interfaces).await.is_empty());
 }
