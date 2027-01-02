@@ -926,27 +926,46 @@ fn hotspot_summary(hotspot: &Value) -> Option<Value> {
         out["host"] = json!(host);
     }
     // The latest reading, when the hotspot has been read: the address polled and the signal
-    // fields, or an error.
-    for key in [
-        "address",
-        "operator",
-        "technology",
-        "roaming",
-        "cell_id",
-        "plmn",
-        "bands",
-        "lte",
-        "nr5g",
-        "error",
+    // fields, or an error. Cased as the rest of the Control API is (camelCase), so the board's own
+    // API (LLD 13) matches the contract's Hotspot shape; the `net` shadow itself stays snake_case.
+    for (from, to) in [
+        ("address", "address"),
+        ("operator", "operator"),
+        ("technology", "technology"),
+        ("roaming", "roaming"),
+        ("cell_id", "cellId"),
+        ("plmn", "plmn"),
+        ("bands", "bands"),
+        ("error", "error"),
     ] {
-        match hotspot.get(key) {
-            Some(value) if !value.is_null() => {
-                out[key] = value.clone();
-            }
-            _ => {}
+        if let Some(value) = hotspot.get(from).filter(|value| !value.is_null()) {
+            out[to] = value.clone();
+        }
+    }
+    // The LTE and 5G NR signal blocks, with their metrics cased like the rest of the API.
+    for key in ["lte", "nr5g"] {
+        if let Some(signal) = hotspot.get(key).filter(|value| value.is_object()) {
+            out[key] = signal_metrics(signal);
         }
     }
     Some(out)
+}
+
+/// A cellular signal block with its metrics cased as the Control API names them (the `net` shadow
+/// carries them snake_case). Metrics that are absent or null are left out.
+fn signal_metrics(signal: &Value) -> Value {
+    let mut out = json!({});
+    for (from, to) in [
+        ("rsrp_dbm", "rsrpDbm"),
+        ("rsrq_db", "rsrqDb"),
+        ("sinr_db", "sinrDb"),
+        ("rssi_dbm", "rssiDbm"),
+    ] {
+        if let Some(value) = signal.get(from).filter(|value| !value.is_null()) {
+            out[to] = value.clone();
+        }
+    }
+    out
 }
 
 // --- Cameras ---------------------------------------------------------------------------------

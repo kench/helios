@@ -164,7 +164,9 @@ fn shows_hotspots_with_their_reading_and_no_secret() {
         // An auto-detect hotspot: no configured host, the polled address in the reading.
         {"name": "home", "vendor": "netgear", "interface": "eth1",
          "port": 80, "security": "password", "address": "192.168.1.1",
-         "operator": "Telco", "technology": "5G", "roaming": null, "error": null},
+         "operator": "Telco", "technology": "5G", "roaming": null, "error": null,
+         "cell_id": "1110F4016", "plmn": "310-260", "bands": ["n25", "n41"],
+         "lte": {"rssi_dbm": -67}, "nr5g": {"rsrp_dbm": -99, "rsrq_db": -11, "sinr_db": 12}},
         {"name": "van", "vendor": "glinet", "interface": "eth2", "host": "192.168.8.1",
          "port": 22, "security": "password", "error": "interface eth2 is not present"},
         {"vendor": "netgear", "interface": "eth3", "host": "192.168.1.1"}
@@ -190,6 +192,23 @@ fn shows_hotspots_with_their_reading_and_no_secret() {
     assert!(
         hotspots[0].get("roaming").is_none(),
         "a null reading field is left out"
+    );
+    // Reading fields are cased as the rest of the Control API is (camelCase), not the shadow's
+    // snake_case.
+    assert_eq!(hotspots[0]["cellId"], "1110F4016");
+    assert!(
+        hotspots[0].get("cell_id").is_none(),
+        "the shadow's snake_case key is not passed through"
+    );
+    assert_eq!(hotspots[0]["plmn"], "310-260");
+    assert_eq!(hotspots[0]["bands"], json!(["n25", "n41"]));
+    assert_eq!(hotspots[0]["nr5g"]["rsrpDbm"], -99);
+    assert_eq!(hotspots[0]["nr5g"]["rsrqDb"], -11);
+    assert_eq!(hotspots[0]["nr5g"]["sinrDb"], 12);
+    assert_eq!(hotspots[0]["lte"]["rssiDbm"], -67);
+    assert!(
+        hotspots[0]["nr5g"].get("rsrp_dbm").is_none(),
+        "signal metrics are camelCase too"
     );
     assert_eq!(
         hotspots[1]["host"], "192.168.8.1",
