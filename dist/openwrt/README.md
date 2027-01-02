@@ -49,6 +49,14 @@ configuration error). Until `/etc/helios/helios.toml` exists, the service doesn'
 This needs no identity. It only adds the package's files and the `helios` user, and enables the
 service, which doesn't start without a config:
 
+The router has no `sftp-server`, so copy the package with `scp -O` (the older protocol):
+
+```sh
+scp -O helios_*_aarch64_cortex-a53.ipk root@192.168.8.1:/tmp/
+```
+
+Then, on the router:
+
 ```sh
 opkg install /tmp/helios_*.ipk
 /usr/lib/helios/helios --version
