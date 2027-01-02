@@ -409,9 +409,9 @@ mod tests {
         let store = Store::new(dir.path().join("hotspots.json"));
         store
             .set(Hotspot {
-                vendor: Vendor::Mudi,
+                vendor: Vendor::Glinet,
                 credential: Some(Credential::new(Some("root".to_owned()), "pw".to_owned())),
-                ..hotspot("mudi")
+                ..hotspot("glinet")
             })
             .unwrap();
         let loaded = store.load().unwrap();

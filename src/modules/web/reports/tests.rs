@@ -164,7 +164,7 @@ fn shows_hotspots_with_their_reading_and_no_secret() {
         {"name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1",
          "port": 80, "security": "password", "operator": "Telco", "technology": "5G",
          "roaming": null, "error": null},
-        {"name": "van", "vendor": "mudi", "interface": "eth2", "host": "192.168.8.1",
+        {"name": "van", "vendor": "glinet", "interface": "eth2", "host": "192.168.8.1",
          "port": 22, "security": "password", "error": "interface eth2 is not present"},
         {"vendor": "netgear", "interface": "eth3", "host": "192.168.1.1"}
     ]});

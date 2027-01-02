@@ -670,7 +670,7 @@ impl NetModule {
             Some(Ok(vendor)) => vendor,
             _ => {
                 return (
-                    invalid_args("vendor must be netgear, fujisoft or mudi"),
+                    invalid_args("vendor must be netgear, fujisoft or glinet"),
                     false,
                 );
             }

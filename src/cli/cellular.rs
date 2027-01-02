@@ -23,16 +23,16 @@ pub(super) enum Command {
         /// The name that identifies the hotspot (it can be moved between interfaces under the
         /// same name).
         name: String,
-        /// The vendor adapter: netgear, fujisoft or mudi.
+        /// The vendor adapter: netgear, fujisoft or glinet.
         vendor: String,
         /// The uplink interface that reaches it.
         interface: String,
         /// The hotspot's management address (its default gateway).
         host: String,
-        /// The management port (default 80, or 22 for a GL.iNet mudi over SSH).
+        /// The management port (default 80, or 22 for GL.iNet over SSH).
         #[arg(long)]
         port: Option<u16>,
-        /// The user name, for a device that takes one (e.g. `root` for a mudi).
+        /// The user name, for a device that takes one (e.g. `root` for GL.iNet).
         #[arg(long)]
         username: Option<String>,
         /// Read the admin password from this file's first line instead of asking.
@@ -122,7 +122,7 @@ fn run_on(command: Command, store: &Store, console: &mut dyn Console) -> Result<
 fn parse_vendor(text: &str) -> Result<Vendor, Failure> {
     serde_json::from_value(json!(text)).map_err(|_| {
         Failure::error(format!(
-            "unknown vendor {text:?}: use netgear, fujisoft or mudi"
+            "unknown vendor {text:?}: use netgear, fujisoft or glinet"
         ))
     })
 }
@@ -239,7 +239,7 @@ mod tests {
         std::fs::write(&file, "root-pw\nignored\n").unwrap();
         let command = Command::Add {
             name: "mudi".into(),
-            vendor: "mudi".into(),
+            vendor: "glinet".into(),
             interface: "eth1".into(),
             host: "192.168.1.1".into(),
             port: Some(22),

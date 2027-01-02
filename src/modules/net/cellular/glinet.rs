@@ -91,23 +91,23 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`MudiError`] if no credential is configured, the device can't be reached, the password is
+    /// [`GlinetError`] if no credential is configured, the device can't be reached, the password is
     /// rejected, a command fails, or a response isn't valid JSON.
-    pub(crate) async fn fetch(&self) -> Result<CellularReport, MudiError> {
-        let credential = self.credential.as_ref().ok_or(MudiError::NoCredential)?;
+    pub(crate) async fn fetch(&self) -> Result<CellularReport, GlinetError> {
+        let credential = self.credential.as_ref().ok_or(GlinetError::NoCredential)?;
         timeout(self.limits.total_timeout, self.run(credential))
             .await
-            .map_err(|_| MudiError::Timeout(self.limits.total_timeout))?
+            .map_err(|_| GlinetError::Timeout(self.limits.total_timeout))?
     }
 
-    async fn run(&self, credential: &Credential) -> Result<CellularReport, MudiError> {
+    async fn run(&self, credential: &Credential) -> Result<CellularReport, GlinetError> {
         let stream = timeout(
             self.limits.connect_timeout,
             http::connect(&self.host, self.port, self.source),
         )
         .await
-        .map_err(|_| MudiError::Timeout(self.limits.connect_timeout))?
-        .map_err(|error| MudiError::Connect(format!("{}:{}", self.host, self.port), error))?;
+        .map_err(|_| GlinetError::Timeout(self.limits.connect_timeout))?
+        .map_err(|error| GlinetError::Connect(format!("{}:{}", self.host, self.port), error))?;
 
         let mut config = client::Config::default();
         config.inactivity_timeout = Some(self.limits.total_timeout);
@@ -121,7 +121,7 @@ impl Client {
             .await?
             .success()
         {
-            return Err(MudiError::AuthFailed);
+            return Err(GlinetError::AuthFailed);
         }
 
         let cell_info = self.exec(&mut handle, CELL_INFO).await?;
@@ -129,8 +129,8 @@ impl Client {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
 
         let cell_info: Value =
-            serde_json::from_slice(&cell_info).map_err(|_| MudiError::Malformed)?;
-        let info: Value = serde_json::from_slice(&info).map_err(|_| MudiError::Malformed)?;
+            serde_json::from_slice(&cell_info).map_err(|_| GlinetError::Malformed)?;
+        let info: Value = serde_json::from_slice(&info).map_err(|_| GlinetError::Malformed)?;
         Ok(parse(&cell_info, &info))
     }
 
@@ -140,7 +140,7 @@ impl Client {
         &self,
         handle: &mut client::Handle<Handler>,
         command: &'static str,
-    ) -> Result<Vec<u8>, MudiError> {
+    ) -> Result<Vec<u8>, GlinetError> {
         let mut channel = handle.channel_open_session().await?;
         channel.exec(true, command).await?;
         let mut output = Vec::new();
@@ -158,7 +158,7 @@ impl Client {
         }
         match code {
             Some(0) | None => Ok(output),
-            Some(status) => Err(MudiError::Command(command, status)),
+            Some(status) => Err(GlinetError::Command(command, status)),
         }
     }
 }
@@ -180,7 +180,7 @@ impl client::Handler for Handler {
 
 /// Why a read failed. No message includes the password.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum MudiError {
+pub(crate) enum GlinetError {
     /// No credential was configured, but SSH needs one.
     #[error("the Mudi needs an SSH credential")]
     NoCredential,
@@ -552,7 +552,7 @@ mod tests {
             client(port, Some(Credential::password("wrong".to_owned())))
                 .fetch()
                 .await,
-            Err(MudiError::AuthFailed)
+            Err(GlinetError::AuthFailed)
         ));
     }
 
@@ -561,7 +561,7 @@ mod tests {
         let port = fake_mudi(true, 0, cell_info().to_string(), info().to_string()).await;
         assert!(matches!(
             client(port, None).fetch().await,
-            Err(MudiError::NoCredential)
+            Err(GlinetError::NoCredential)
         ));
     }
 
@@ -572,7 +572,7 @@ mod tests {
             client(port, Some(Credential::password(PASSWORD.to_owned())))
                 .fetch()
                 .await,
-            Err(MudiError::Command(_, 1))
+            Err(GlinetError::Command(_, 1))
         ));
     }
 
@@ -584,7 +584,7 @@ mod tests {
             client(port, Some(Credential::password(PASSWORD.to_owned())))
                 .fetch()
                 .await,
-            Err(MudiError::Malformed)
+            Err(GlinetError::Malformed)
         ));
     }
 
@@ -597,7 +597,7 @@ mod tests {
             client(port, Some(Credential::password(PASSWORD.to_owned())))
                 .fetch()
                 .await,
-            Err(MudiError::Connect(..) | MudiError::Ssh(_) | MudiError::Timeout(_))
+            Err(GlinetError::Connect(..) | GlinetError::Ssh(_) | GlinetError::Timeout(_))
         ));
     }
 }

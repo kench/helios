@@ -129,8 +129,8 @@ pub(crate) enum Vendor {
     Netgear,
     /// Fujisoft +F FS030W: the `ajax_get.cgi` endpoints ([`fujisoft`]). Needs no credential.
     Fujisoft,
-    /// GL.iNet Mudi 7 (GL-E5800): `ubus` over SSH ([`glinet`]). Needs the root SSH credential.
-    Mudi,
+    /// GL.iNet (Mudi 7 / GL-E5800): `ubus` over SSH ([`glinet`]). Needs the root SSH credential.
+    Glinet,
 }
 
 /// Reads each stored hotspot's cellular details over the LAN, binding the request to its current
@@ -168,7 +168,7 @@ pub(crate) async fn collect(
                 Ok(report) => report.to_value(),
                 Err(error) => json!({ "error": error.to_string() }),
             },
-            Vendor::Mudi => match glinet::Client::new(host, port, source, credential)
+            Vendor::Glinet => match glinet::Client::new(host, port, source, credential)
                 .fetch()
                 .await
             {
