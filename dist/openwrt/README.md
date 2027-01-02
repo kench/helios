@@ -5,8 +5,9 @@ An OpenWrt 23.05 package (`.ipk`) of the Helios agent for the GL.iNet Mudi 7 (GL
 addresses and each uplink's public IPv4). The design is LLD 19. It's installed by hand; there's no
 package feed.
 
-**Not provisioned on a router yet.** It installs on a Mudi 7, and `helios net list` works there.
-The service itself has run only under emulation.
+**Status:** a Mudi 7 was provisioned with 0.31.0-2 on 2027-01-02. It connects, and reports its
+interfaces and the public address over cellular. Not tested yet: two uplinks at once, and a
+firmware upgrade.
 
 ## Build
 
