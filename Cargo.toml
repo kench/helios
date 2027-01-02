@@ -72,6 +72,7 @@ jiff = { version = "1.0.1", default-features = false, features = ["std", "tzdb-z
 libc = "0.2.191"
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "std"] }
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "flate2"], optional = true }
 rustix = { version = "1.1.5", default-features = false, features = ["fs", "std", "net", "process", "termios", "time"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = { version = "1.15.1", features = ["std"] }
@@ -100,8 +101,9 @@ module-display = ["dep:fontdue", "dep:jiff"]
 module-usb = []
 # The stream module (LLD 4): video streams through ffmpeg. Cameras come from the usb module.
 module-stream = ["module-usb", "tokio/process", "tokio/io-util"]
-# The net module (LLD 3): network interfaces, addresses and default routes, over rtnetlink.
-module-net = []
+# The net module (LLD 3): network interfaces, addresses and default routes, over rtnetlink. The
+# cellular reporting's GL.iNet adapter reaches the hotspot over SSH (russh).
+module-net = ["dep:russh"]
 # The gps module (LLD 10): the position, from gpsd. Boards only.
 module-gps = ["tokio/io-util", "tokio/process"]
 # The ptz module: PTZ cameras on the LAN over VISCA over IP (presets and home). Boards only.
