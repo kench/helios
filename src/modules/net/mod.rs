@@ -11,6 +11,7 @@
 //! changes are commands, applied by `helios wifi-apply`, [`wifi`]). The change socket is read on its own thread, so registering it with tokio (an `unsafe` operation) isn't
 //! needed.
 
+pub(crate) mod cellular;
 pub mod egress;
 pub(crate) mod netlink;
 pub(crate) mod nl80211;
@@ -36,6 +37,8 @@ use crate::identity::manager::IdentityState;
 use crate::identity::secrets::{Sealed, SecretError, open_sealed};
 use crate::mqtt::envelope::timestamp;
 use crate::router::{Outcome, PendingCommand, codes};
+use cellular::store::{self, Store as CellularStore, StoreError as CellularStoreError};
+use cellular::{Credential, CredentialSource, Hotspot};
 use netlink::{Kernel, Rtnetlink, Watch};
 #[cfg(test)]
 use nl80211::NoWireless;
@@ -52,6 +55,10 @@ const MAX_DELAY: Duration = Duration::from_secs(5);
 const RESYNC: Duration = Duration::from_secs(60);
 /// The step the Wi-Fi signal is reported in, dB.
 const SIGNAL_STEP: i64 = 5;
+
+/// The cellular details last read from the configured hotspots, with when (see
+/// [`NetModule::cellular`]).
+type CellularCache = Arc<std::sync::Mutex<Option<(Instant, Map<String, Value>)>>>;
 
 /// `[modules.net]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -70,8 +77,8 @@ pub struct NetSettings {
     /// its rate is cut, ms (section 11.11), until the Control API sets its own.
     pub(crate) shaping_delay_ms: u32,
     /// Report only: refuse the commands that change the device's network (`wifi.set`,
-    /// `wifi.remove`, `shaping.set`), for a device whose network something else manages, such as a Synology
-    /// NAS (DSM). `wifi.list` still answers.
+    /// `wifi.remove`, `cellular.set`, `cellular.remove`, `shaping.set`), for a device whose network
+    /// something else manages, such as a Synology NAS (DSM). The `*.list` reads still answer.
     pub(crate) read_only: bool,
 }
 
@@ -159,6 +166,11 @@ pub struct NetModule {
     shaping_store: PathBuf,
     /// What `helios net routes` last did to each uplink's queue.
     shaping_status: PathBuf,
+    /// The hotspots Helios polls, added and removed at runtime like Wi-Fi networks (section 9).
+    cellular_store: CellularStore,
+    /// The cellular details last read from the stored hotspots, with when, so they are polled at
+    /// most once a [`RESYNC`] period rather than on every change (section 9).
+    cellular_cache: CellularCache,
 }
 
 impl NetModule {
@@ -180,6 +192,8 @@ impl NetModule {
             queues: Arc::new(Tc),
             shaping_store: shaping::STORE.into(),
             shaping_status: shaping::STATUS.into(),
+            cellular_store: CellularStore::new(store::STORE),
+            cellular_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -217,6 +231,8 @@ impl NetModule {
             queues: Arc::new(Tc),
             shaping_store: wifi_dir.join("shaping.json"),
             shaping_status: wifi_dir.join("shaping-status.json"),
+            cellular_store: CellularStore::new(wifi_dir.join("hotspots.json")),
+            cellular_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -372,6 +388,7 @@ impl NetModule {
                 interface["public_ipv4"] = checks.report(name);
             }
         }
+        let hotspots = self.hotspots(&snapshot.interfaces).await;
         if let Some(view) = &self.uplink_view {
             let current = uplink_view(&snapshot.interfaces);
             view.send_if_modified(|last| {
@@ -380,7 +397,8 @@ impl NetModule {
                 changed
             });
         }
-        if let Some((reported, event)) = reporter.update(snapshot, wifi, shaping, SystemTime::now())
+        if let Some((reported, event)) =
+            reporter.update(snapshot, wifi, shaping, hotspots, SystemTime::now())
         {
             ctx.shadows.report(MODULE, reported);
             if let Some(event) = event {
@@ -388,6 +406,70 @@ impl NetModule {
             }
         }
         Ok(())
+    }
+
+    /// The stored hotspots for the `net.hotspots` shadow (section 9): each one's configuration
+    /// (name, vendor, interface, host, port, whether a credential is set) merged with its latest
+    /// cellular reading, so the list is the management view and the signal in one. `null` when the
+    /// store can't be read, so a read error doesn't erase the entries. Readings are cached for a
+    /// [`RESYNC`] period, so a reporting burst doesn't poll the hotspots on every change.
+    async fn hotspots(&self, interfaces: &Map<String, Value>) -> Value {
+        let hotspots = match self.cellular_store.load() {
+            Ok(hotspots) => hotspots,
+            Err(error) => {
+                tracing::warn!(%error, "the hotspot store can't be read");
+                return Value::Null;
+            }
+        };
+        if hotspots.is_empty() {
+            return json!([]);
+        }
+        let readings = self.cellular_readings(&hotspots, interfaces).await;
+        let list: Vec<Value> = hotspots
+            .iter()
+            .map(|hotspot| {
+                let mut entry = hotspot.summary();
+                if let (Some(object), Some(Value::Object(reading))) =
+                    (entry.as_object_mut(), readings.get(&hotspot.name))
+                {
+                    for (key, value) in reading {
+                        object.insert(key.clone(), value.clone());
+                    }
+                }
+                entry
+            })
+            .collect();
+        json!(list)
+    }
+
+    /// The hotspots' cellular readings, keyed by name, read over the LAN and cached for a
+    /// [`RESYNC`] period. A hotspot that can't be read is reported as its error, not left out.
+    async fn cellular_readings(
+        &self,
+        hotspots: &[Hotspot],
+        interfaces: &Map<String, Value>,
+    ) -> Map<String, Value> {
+        let fresh = self.cellular_cache.lock().ok().and_then(|cache| {
+            cache
+                .as_ref()
+                .filter(|(at, _)| at.elapsed() < RESYNC)
+                .map(|(_, reports)| reports.clone())
+        });
+        if let Some(reports) = fresh {
+            return reports;
+        }
+        let reports = cellular::collect(hotspots, interfaces).await;
+        if let Ok(mut cache) = self.cellular_cache.lock() {
+            *cache = Some((Instant::now(), reports.clone()));
+        }
+        reports
+    }
+
+    /// Drops the cached readings, so the next report re-polls (after a hotspot changes).
+    fn invalidate_cellular_cache(&self) {
+        if let Ok(mut cache) = self.cellular_cache.lock() {
+            *cache = None;
+        }
     }
 }
 
@@ -397,7 +479,10 @@ impl NetModule {
         let args = std::mem::take(&mut pending.command.args);
         let name = std::mem::take(&mut pending.command.name);
         if self.settings.read_only
-            && matches!(name.as_str(), "wifi.set" | "wifi.remove" | "shaping.set")
+            && matches!(
+                name.as_str(),
+                "wifi.set" | "wifi.remove" | "cellular.set" | "cellular.remove" | "shaping.set"
+            )
         {
             // The Control API passes UNKNOWN_COMMAND on as `unsupported`.
             pending.respond(Outcome::error(
@@ -413,6 +498,9 @@ impl NetModule {
             "wifi.set" => self.wifi_set(args, reporter).await,
             "wifi.remove" => self.wifi_remove(&args),
             "wifi.list" => (self.wifi_list(), false),
+            "cellular.set" => self.cellular_set(args).await,
+            "cellular.remove" => self.cellular_remove(&args),
+            "cellular.list" => (self.cellular_list(), false),
             "shaping.set" => self.shaping_set(&args),
             other => (
                 Outcome::error(codes::UNKNOWN_COMMAND, format!("no command {other}")),
@@ -558,9 +646,136 @@ impl NetModule {
             Err(error) => store_failed(&error),
         }
     }
+
+    /// `net.cellular.set {name, vendor, interface, host?, port?, credential?}`: adds or replaces a
+    /// hotspot (section 9). `host` is optional — absent, the hotspot's address is auto-detected
+    /// from the interface's default gateway each read. `credential` is `{username?, secret}`
+    /// plaintext, or `{username?, sealed: {enc, ct}}` sealed to the device for this hotspot name,
+    /// as the Control API sends it; the device stores the opened secret.
+    async fn cellular_set(&self, args: Value) -> (Outcome, bool) {
+        let Value::Object(mut args) = args else {
+            return (
+                invalid_args(
+                    "net.cellular.set takes {name, vendor, interface, host?, port?, credential?}",
+                ),
+                false,
+            );
+        };
+        // Take the credential out first, so it's dropped (wiped) whatever happens next.
+        let credential = args.remove("credential");
+        let Some(name) = args.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            return (refusal_hotspot(&store::Refused::InvalidName), false);
+        };
+        let vendor: cellular::Vendor = match args.get("vendor").cloned().map(serde_json::from_value)
+        {
+            Some(Ok(vendor)) => vendor,
+            _ => {
+                return (
+                    invalid_args("vendor must be netgear, fujisoft or glinet"),
+                    false,
+                );
+            }
+        };
+        let Some(interface) = args
+            .get("interface")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            return (refusal_hotspot(&store::Refused::InvalidInterface), false);
+        };
+        // host is optional: absent means auto-detect from the interface's gateway at read time.
+        let host = match args.get("host") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(host)) => Some(host.clone()),
+            Some(_) => return (refusal_hotspot(&store::Refused::InvalidHost), false),
+        };
+        let port = match args.get("port") {
+            None | Some(Value::Null) => cellular::DEFAULT_PORT,
+            Some(value) => match value
+                .as_u64()
+                .filter(|p| (1..=u64::from(u16::MAX)).contains(p))
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                Some(port) => port as u16,
+                None => return (refusal_hotspot(&store::Refused::InvalidPort), false),
+            },
+        };
+        let credential = match credential {
+            None | Some(Value::Null) => None,
+            Some(value) => match self.open_credential(&name, value).await {
+                Ok(credential) => Some(credential),
+                Err(outcome) => return (outcome, false),
+            },
+        };
+        let hotspot = Hotspot {
+            name,
+            vendor,
+            interface,
+            host,
+            port,
+            credential,
+        };
+        let summary = hotspot.summary();
+        match self.cellular_store.set(hotspot) {
+            Ok(()) => {
+                self.invalidate_cellular_cache();
+                tracing::info!(name = %summary["name"], "hotspot saved");
+                (Outcome::Ok(json!({ "hotspot": summary })), true)
+            }
+            Err(CellularStoreError::Refused(refused)) => (refusal_hotspot(&refused), false),
+            Err(CellularStoreError::Io(error)) => (cellular_store_failed(&error), false),
+        }
+    }
+
+    /// Resolves a `cellular.set` credential to the plaintext stored on the device, opening a
+    /// sealed secret with the device's key (bound to the hotspot name).
+    async fn open_credential(&self, name: &str, value: Value) -> Result<Credential, Outcome> {
+        let source: CredentialSource = serde_json::from_value(value).map_err(|_| {
+            invalid_args("credential is {username?, secret} or {username?, sealed: {enc, ct}}")
+        })?;
+        let aad = format!("net.cellular.credential {name}");
+        source
+            .resolve(self.identity.as_ref(), aad.as_bytes())
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, %name, "hotspot credential not opened");
+                Outcome::error(error.code(), error.to_string())
+            })
+    }
+
+    /// `net.cellular.remove {name}`.
+    fn cellular_remove(&self, args: &Value) -> (Outcome, bool) {
+        let Some(name) = args.get("name").and_then(Value::as_str) else {
+            return (refusal_hotspot(&store::Refused::InvalidName), false);
+        };
+        match self.cellular_store.remove(name) {
+            Ok(removed) => {
+                if removed {
+                    self.invalidate_cellular_cache();
+                    tracing::info!(%name, "hotspot removed");
+                }
+                (Outcome::Ok(json!({ "removed": removed })), removed)
+            }
+            Err(error) => (cellular_store_failed(&error), false),
+        }
+    }
+
+    /// `net.cellular.list`: the hotspots, without secrets.
+    fn cellular_list(&self) -> Outcome {
+        match self.cellular_store.load() {
+            Ok(hotspots) => Outcome::Ok(json!({
+                "hotspots": hotspots.iter().map(Hotspot::summary).collect::<Vec<_>>(),
+            })),
+            Err(error) => cellular_store_failed(&error),
+        }
+    }
 }
 
 fn refusal(refused: &Refused) -> Outcome {
+    Outcome::error(refused.code(), refused.to_string())
+}
+
+fn refusal_hotspot(refused: &store::Refused) -> Outcome {
     Outcome::error(refused.code(), refused.to_string())
 }
 
@@ -571,6 +786,11 @@ fn invalid_args(message: &str) -> Outcome {
 fn store_failed(error: &std::io::Error) -> Outcome {
     tracing::warn!(%error, "the Wi-Fi store can't be read or written");
     Outcome::error(codes::INTERNAL, format!("the Wi-Fi store: {error}"))
+}
+
+fn cellular_store_failed(error: &std::io::Error) -> Outcome {
+    tracing::warn!(%error, "the hotspot store can't be read or written");
+    Outcome::error(codes::INTERNAL, format!("the hotspot store: {error}"))
 }
 
 /// The shaping rules that apply (`{rules, source}`), and each matched interface's `shaping` added
@@ -708,6 +928,7 @@ impl Reporter {
         snapshot: snapshot::Snapshot,
         wifi: Value,
         shaping: Value,
+        hotspots: Value,
         now: SystemTime,
     ) -> Option<(Map<String, Value>, Option<Value>)> {
         if snapshot.truncated && !self.warned_truncated {
@@ -734,6 +955,9 @@ impl Reporter {
         reported.insert("truncated".into(), json!(snapshot.truncated));
         reported.insert("wifi".into(), wifi);
         reported.insert("shaping".into(), shaping);
+        if !hotspots.is_null() {
+            reported.insert("hotspots".into(), hotspots);
+        }
         if self.last.as_ref() == Some(&reported) {
             return None;
         }

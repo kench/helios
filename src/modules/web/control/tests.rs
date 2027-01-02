@@ -60,7 +60,14 @@ async fn setup() -> Setup {
     );
     shadows.report(
         "net",
-        map(json!({"interfaces": {}, "wifi": {"networks": [{"ssid": "Home", "security": "personal"}]}})),
+        map(json!({
+            "interfaces": {},
+            "wifi": {"networks": [{"ssid": "Home", "security": "personal"}]},
+            "hotspots": [{
+                "name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1",
+                "port": 80, "security": "password", "operator": "Telco", "technology": "5G"
+            }],
+        })),
     );
     shadows.report(
         "helios",
@@ -137,6 +144,16 @@ async fn lists_this_device_alone_and_reads_its_reports() {
     assert_eq!(streams.body["streams"][0]["reported"]["state"], "stopped");
     let wifi = call(&setup, "GET", &format!("{base}/wifi/networks"), Value::Null).await;
     assert_eq!(wifi.body["networks"][0]["ssid"], "Home");
+    let hotspots = call(
+        &setup,
+        "GET",
+        &format!("{base}/cellular/hotspots"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(hotspots.status, 200);
+    assert_eq!(hotspots.body["hotspots"][0]["name"], "home");
+    assert_eq!(hotspots.body["hotspots"][0]["operator"], "Telco");
     let gps = call(&setup, "GET", &format!("{base}/location"), Value::Null).await;
     assert_eq!(
         (gps.status, gps.error),
@@ -393,6 +410,120 @@ async fn sets_and_removes_wifi_networks_with_plain_passphrases() {
     assert_eq!(
         (command.name.as_str(), &command.args),
         ("wifi.remove", &json!({"ssid": "Cafe"}))
+    );
+    assert_eq!(call.await.unwrap().body, json!({"removed": true}));
+}
+
+#[tokio::test]
+async fn sets_and_removes_mobile_hotspots() {
+    let mut setup = setup().await;
+    let path = format!("/v1/control/devices/{THING}/cellular/hotspots");
+    let summary = json!({
+        "name": "home", "vendor": "netgear", "interface": "eth1",
+        "host": "192.168.1.1", "port": 8080, "security": "password"
+    });
+
+    let device = setup.device.clone();
+    let set_path = path.clone();
+    let body = json!({
+        "name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1",
+        "port": 8080, "credential": {"username": "admin", "secret": "not-a-secret-3"}
+    });
+    let summary_for_ok = summary.clone();
+    let call = tokio::spawn(async move { handle(&device, "PUT", &set_path, &[], &body).await });
+    let command = answer(
+        &mut setup.net,
+        Outcome::Ok(json!({"hotspot": summary_for_ok})),
+    )
+    .await;
+    assert_eq!(command.name, "cellular.set");
+    // The secret reaches the device in the command, never in a query or a process argument.
+    assert_eq!(command.args["credential"]["secret"], "not-a-secret-3");
+    let answered = call.await.unwrap();
+    assert_eq!(answered.status, 200);
+    assert_eq!(answered.body, json!({"hotspot": summary}));
+    assert!(
+        !answered.body.to_string().contains("not-a-secret-3"),
+        "the response never carries the secret"
+    );
+
+    // Bad bodies are rejected before any command reaches the device.
+    for bad in [
+        json!("not an object"),
+        json!({"vendor": "netgear", "interface": "eth1", "host": "h"}),
+        json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": 123}),
+        json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "h", "port": "80"}),
+        json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "h", "credential": "s"}),
+    ] {
+        let device = setup.device.clone();
+        let bad_path = path.clone();
+        let rejected =
+            tokio::spawn(async move { handle(&device, "PUT", &bad_path, &[], &bad).await })
+                .await
+                .unwrap();
+        assert_eq!(rejected.status, 400, "{rejected:?}");
+    }
+
+    // DELETE needs the hotspot's name.
+    let device = setup.device.clone();
+    let no_name_path = path.clone();
+    let rejected =
+        tokio::spawn(
+            async move { handle(&device, "DELETE", &no_name_path, &[], &Value::Null).await },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected.status, 400);
+
+    // The device answering without a hotspot is an internal error. This body also omits host
+    // (the optional field), so the auto-detect path is exercised here too.
+    let device = setup.device.clone();
+    let bad_answer_path = path.clone();
+    let good_body = json!({"name": "home", "vendor": "netgear", "interface": "eth1"});
+    let call =
+        tokio::spawn(
+            async move { handle(&device, "PUT", &bad_answer_path, &[], &good_body).await },
+        );
+    answer(&mut setup.net, Outcome::Ok(json!({}))).await;
+    assert_eq!(call.await.unwrap().status, 500);
+
+    // A refusal's code becomes its reason, under the hotspot error.
+    let device = setup.device.clone();
+    let refused_path = path.clone();
+    let refused_body = json!({
+        "name": "extra", "vendor": "fujisoft", "interface": "eth2", "host": "192.168.2.1"
+    });
+    let call =
+        tokio::spawn(
+            async move { handle(&device, "PUT", &refused_path, &[], &refused_body).await },
+        );
+    answer(
+        &mut setup.net,
+        Outcome::error("TOO_MANY", "16 hotspots already"),
+    )
+    .await;
+    let refused = call.await.unwrap();
+    assert_eq!(
+        (refused.status, refused.error),
+        (409, Some("CellularHotspotRefused"))
+    );
+    assert_eq!(refused.body["reason"], "too_many");
+
+    let device = setup.device.clone();
+    let call = tokio::spawn(async move {
+        handle(
+            &device,
+            "DELETE",
+            &path,
+            &[("name".into(), "home".into())],
+            &Value::Null,
+        )
+        .await
+    });
+    let command = answer(&mut setup.net, Outcome::Ok(json!({"removed": true}))).await;
+    assert_eq!(
+        (command.name.as_str(), &command.args),
+        ("cellular.remove", &json!({"name": "home"}))
     );
     assert_eq!(call.await.unwrap().body, json!({"removed": true}));
 }

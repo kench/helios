@@ -111,6 +111,16 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # match = "wwan*"
 # auto = true
 
+# Mobile hotspots (LLD 3, section 9): a mobile hotspot used as an uplink (a Netgear Nighthawk, a
+# Fujisoft FS030W or a GL.iNet Mudi) appears to the board as an ordinary Ethernet or Wi-Fi
+# interface, and Helios reads its operator, technology and signal over the LAN. Hotspots are not
+# configured here — they are added at run time, like Wi-Fi networks, so one can be moved between
+# interfaces under the same name and its admin password is never written to config:
+#   helios cellular add <name> netgear|fujisoft|glinet <interface> <host> [--port N] [--username U]
+# The password is read from the terminal, or a file (--password-file); --no-credential for a
+# device that needs none (the FS030W). Hotspots are reported under `net.hotspots` in the net
+# shadow, and over the Control API at /cellular/hotspots.
+
 [modules.gps]
 # The position, from gpsd (LLD 10): needs a Helios built with --features module-gps (the boards'
 # package) and gpsd running. Reports the full fix in the gps shadow: at once when the fix is

@@ -159,6 +159,53 @@ fn shows_public_addresses_only_when_asked() {
 }
 
 #[test]
+fn shows_hotspots_with_their_reading_and_no_secret() {
+    let net = json!({"hotspots": [
+        // An auto-detect hotspot: no configured host, the polled address in the reading.
+        {"name": "home", "vendor": "netgear", "interface": "eth1",
+         "port": 80, "security": "password", "address": "192.168.1.1",
+         "operator": "Telco", "technology": "5G", "roaming": null, "error": null},
+        {"name": "van", "vendor": "glinet", "interface": "eth2", "host": "192.168.8.1",
+         "port": 22, "security": "password", "error": "interface eth2 is not present"},
+        {"vendor": "netgear", "interface": "eth3", "host": "192.168.1.1"}
+    ]});
+    let reports = Reports {
+        net: Some(&net),
+        ..Reports::default()
+    };
+    let body = answer(reports, &Read::ListHotspots).unwrap();
+    let hotspots = body["hotspots"].as_array().unwrap();
+    assert_eq!(hotspots.len(), 2, "the entry with no name is dropped");
+    assert_eq!(hotspots[0]["name"], "home");
+    assert_eq!(hotspots[0]["operator"], "Telco");
+    assert_eq!(hotspots[0]["security"], "password");
+    assert_eq!(
+        hotspots[0]["address"], "192.168.1.1",
+        "the polled address is shown"
+    );
+    assert!(
+        hotspots[0].get("host").is_none(),
+        "no configured host override for an auto-detected hotspot"
+    );
+    assert!(
+        hotspots[0].get("roaming").is_none(),
+        "a null reading field is left out"
+    );
+    assert_eq!(
+        hotspots[1]["host"], "192.168.8.1",
+        "an override host is shown"
+    );
+    assert_eq!(hotspots[1]["error"], "interface eth2 is not present");
+}
+
+#[test]
+fn a_device_that_reports_no_hotspots_is_unavailable() {
+    let refusal = answer(Reports::default(), &Read::ListHotspots).unwrap_err();
+    assert_eq!(refusal.status, 409);
+    assert!(!refusal.message.is_empty());
+}
+
+#[test]
 fn leaves_out_what_a_report_gets_wrong() {
     let stream = json!({"streams": {
         "a": {"desired": "live", "state": "flying", "since": "2026-11-22T20:15:30Z",

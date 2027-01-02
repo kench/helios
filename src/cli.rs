@@ -44,6 +44,8 @@ struct Cli {
     command: Option<Command>,
 }
 
+#[cfg(feature = "module-net")]
+mod cellular;
 #[cfg(feature = "module-checkin")]
 mod checkin;
 #[cfg(feature = "module-net")]
@@ -81,6 +83,10 @@ enum Command {
     /// this when they change).
     #[cfg(feature = "module-net")]
     WifiApply,
+    /// Set the mobile hotspots whose cellular details Helios reads (LLD 3, section 9).
+    #[cfg(feature = "module-net")]
+    #[command(subcommand)]
+    Cellular(cellular::Command),
     /// Restart or power off the device as the power module asked, as root (helios-power.service
     /// runs this when Helios leaves a request).
     PowerApply,
@@ -407,6 +413,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>, console: &mut dyn Console) 
         Some(Command::Wifi(command)) => wifi::run(command, console),
         #[cfg(feature = "module-net")]
         Some(Command::WifiApply) => wifi::apply(console.out()),
+        #[cfg(feature = "module-net")]
+        Some(Command::Cellular(command)) => cellular::run(command, console),
         #[cfg(feature = "module-stream")]
         Some(Command::StreamDaemon) => return crate::modules::stream::daemon::main(&cli.config),
         #[cfg(feature = "module-stream")]

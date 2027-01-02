@@ -515,20 +515,38 @@ fn since_moves_only_with_the_operating_state() {
     let later = start + Duration::from_secs(60);
     let up = json!({"eth0": {"oper_state": "up", "mtu": 1500}});
     let (first, event) = reporter
-        .update(snapshot(up.clone(), false), json!({}), json!({}), start)
+        .update(
+            snapshot(up.clone(), false),
+            json!({}),
+            json!({}),
+            json!(null),
+            start,
+        )
         .unwrap();
     assert!(event.is_none(), "no event for the first report");
     let since = first["interfaces"]["eth0"]["since"].clone();
     assert!(since.as_str().unwrap().starts_with("2026-11-18T"));
     assert!(
         reporter
-            .update(snapshot(up, false), json!({}), json!({}), later)
+            .update(
+                snapshot(up, false),
+                json!({}),
+                json!({}),
+                json!(null),
+                later
+            )
             .is_none(),
         "nothing changed"
     );
     let bigger = json!({"eth0": {"oper_state": "up", "mtu": 9000}});
     let (second, event) = reporter
-        .update(snapshot(bigger, false), json!({}), json!({}), later)
+        .update(
+            snapshot(bigger, false),
+            json!({}),
+            json!({}),
+            json!(null),
+            later,
+        )
         .unwrap();
     assert_eq!(second["interfaces"]["eth0"]["since"], since);
     assert_eq!(
@@ -537,7 +555,13 @@ fn since_moves_only_with_the_operating_state() {
     );
     let down = json!({"eth0": {"oper_state": "down", "mtu": 9000}});
     let (third, _) = reporter
-        .update(snapshot(down, true), json!({}), json!({}), later)
+        .update(
+            snapshot(down, true),
+            json!({}),
+            json!({}),
+            json!(null),
+            later,
+        )
         .unwrap();
     assert_ne!(third["interfaces"]["eth0"]["since"], since);
     assert_eq!(third["truncated"], true);
@@ -926,6 +950,170 @@ async fn sets_removes_and_lists_wifi_networks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sets_removes_and_lists_mobile_hotspots() {
+    use crate::router::Outcome;
+
+    let sysfs = board_sysfs();
+    let wifi_dir = tempfile::tempdir().unwrap();
+    let (kernel, _changes) = FakeKernel::new(board_tables());
+    let (mut ctx, mut reports, _requests) = context(sysfs.path());
+    let (commands, receiver) = mpsc::channel(4);
+    ctx.commands = receiver;
+    let cancel = ctx.cancel.clone();
+    let module = NetModule::with_kernel(NetSettings::default(), kernel, wifi_dir.path());
+    let running = tokio::spawn(async move { module.run(ctx).await });
+    let first = next_report(&mut reports).await;
+    assert_eq!(first["hotspots"], json!([]));
+
+    // A password-only hotspot. The secret is stored on the device, never in the shadow.
+    let saved = ask(
+        &commands,
+        "cellular.set",
+        json!({
+            "name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1",
+            "credential": {"secret": "admin-secret"}
+        }),
+    )
+    .await;
+    assert_eq!(
+        saved,
+        Outcome::Ok(json!({"hotspot": {
+            "name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1",
+            "port": 80, "security": "password"
+        }}))
+    );
+    let report = next_report(&mut reports).await;
+    assert_eq!(report["hotspots"][0]["name"], "home");
+    assert!(
+        !report.to_string().contains("admin-secret"),
+        "no secret in the shadow"
+    );
+    let stored = std::fs::read_to_string(wifi_dir.path().join("hotspots.json")).unwrap();
+    assert!(
+        stored.contains("admin-secret"),
+        "the secret is in the 0600 store"
+    );
+
+    // Moving it to another interface under the same name is an update, not a second hotspot.
+    let moved = ask(
+        &commands,
+        "cellular.set",
+        json!({
+            "name": "home", "vendor": "netgear", "interface": "eth2", "host": "192.168.1.1",
+            "credential": {"secret": "admin-secret"}
+        }),
+    )
+    .await;
+    assert!(matches!(moved, Outcome::Ok(_)));
+    next_report(&mut reports).await;
+    let listed = ask(&commands, "cellular.list", json!(null)).await;
+    let Outcome::Ok(listed) = listed else {
+        panic!("not ok: {listed:?}")
+    };
+    assert_eq!(listed["hotspots"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["hotspots"][0]["interface"], "eth2");
+
+    // A device needing no credential.
+    let none = ask(
+        &commands,
+        "cellular.set",
+        json!({"name": "fs030w", "vendor": "fujisoft", "interface": "eth3", "host": "192.168.100.1"}),
+    )
+    .await;
+    let Outcome::Ok(none) = none else {
+        panic!("not ok: {none:?}")
+    };
+    assert_eq!(none["hotspot"]["security"], "none");
+    next_report(&mut reports).await;
+
+    // No host: accepted, and the summary carries none (it's auto-detected at read time).
+    let auto = ask(
+        &commands,
+        "cellular.set",
+        json!({"name": "auto", "vendor": "netgear", "interface": "eth4"}),
+    )
+    .await;
+    let Outcome::Ok(auto) = auto else {
+        panic!("not ok: {auto:?}")
+    };
+    assert!(auto["hotspot"].get("host").is_none(), "{auto:?}");
+    next_report(&mut reports).await;
+
+    for (args, code) in [
+        (
+            json!({"name": "x", "vendor": "nokia", "interface": "eth1", "host": "h"}),
+            "INVALID_ARGUMENTS",
+        ),
+        (
+            json!({"vendor": "netgear", "interface": "eth1", "host": "h"}),
+            "INVALID_NAME",
+        ),
+        (
+            json!({"name": "x", "vendor": "netgear", "host": "h"}),
+            "INVALID_INTERFACE",
+        ),
+        (
+            json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "has space"}),
+            "INVALID_HOST",
+        ),
+        (
+            json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": 80}),
+            "INVALID_HOST",
+        ),
+        (
+            json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "h", "port": 0}),
+            "INVALID_PORT",
+        ),
+        (
+            json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "h", "credential": {"nope": 1}}),
+            "INVALID_ARGUMENTS",
+        ),
+        (json!(["x"]), "INVALID_ARGUMENTS"),
+    ] {
+        let outcome = ask(&commands, "cellular.set", args.clone()).await;
+        assert_eq!(error_code(&outcome), code, "{args}");
+    }
+    let outcome = ask(&commands, "cellular.remove", json!({})).await;
+    assert_eq!(error_code(&outcome), "INVALID_NAME");
+
+    // A credential sealed to the device can't be opened without the device's identity.
+    let sealed = ask(
+        &commands,
+        "cellular.set",
+        json!({
+            "name": "x", "vendor": "netgear", "interface": "eth1", "host": "h",
+            "credential": {"sealed": {"enc": "AAAA", "ct": "AAAA"}}
+        }),
+    )
+    .await;
+    assert!(matches!(sealed, Outcome::Err { .. }), "{sealed:?}");
+
+    let removed = ask(&commands, "cellular.remove", json!({"name": "home"})).await;
+    assert_eq!(removed, Outcome::Ok(json!({"removed": true})));
+    next_report(&mut reports).await;
+    let again = ask(&commands, "cellular.remove", json!({"name": "home"})).await;
+    assert_eq!(again, Outcome::Ok(json!({"removed": false})));
+
+    // A store Helios can't read is an internal error, and so reported.
+    std::fs::write(wifi_dir.path().join("hotspots.json"), "{").unwrap();
+    for (name, args) in [
+        ("cellular.list", json!(null)),
+        ("cellular.remove", json!({"name": "home"})),
+        (
+            "cellular.set",
+            json!({"name": "home", "vendor": "netgear", "interface": "eth1", "host": "h"}),
+        ),
+    ] {
+        let outcome = ask(&commands, name, args).await;
+        assert_eq!(error_code(&outcome), "INTERNAL", "{name}");
+    }
+
+    drop(commands);
+    cancel.cancel();
+    assert_eq!(running.await.unwrap(), Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_wifi_without_an_adapter() {
     let sysfs = Sysfs::new();
     let wifi_dir = tempfile::tempdir().unwrap();
@@ -970,6 +1158,15 @@ async fn read_only_refuses_wifi_changes_but_still_reports() {
     assert_eq!(error_code(&set), "UNKNOWN_COMMAND");
     let removed = ask(&commands, "wifi.remove", json!({"ssid": "Cafe"})).await;
     assert_eq!(error_code(&removed), "UNKNOWN_COMMAND");
+    let hotspot = ask(
+        &commands,
+        "cellular.set",
+        json!({"name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1"}),
+    )
+    .await;
+    assert_eq!(error_code(&hotspot), "UNKNOWN_COMMAND");
+    let hotspot_gone = ask(&commands, "cellular.remove", json!({"name": "home"})).await;
+    assert_eq!(error_code(&hotspot_gone), "UNKNOWN_COMMAND");
     let shaped = ask(
         &commands,
         "shaping.set",
@@ -1189,7 +1386,13 @@ fn the_signal_moves_in_steps() {
             "ssid": "Home", "bssid": bssid, "signal_dbm": signal,
         }}});
         reporter
-            .update(snapshot(interfaces, false), json!({}), json!({}), now)
+            .update(
+                snapshot(interfaces, false),
+                json!({}),
+                json!({}),
+                json!(null),
+                now,
+            )
             .map(|(reported, _)| reported["interfaces"]["wlan0"]["wifi"]["signal_dbm"].clone())
     };
     let ap = "8a:78:48:fe:86:5a";
@@ -1367,4 +1570,38 @@ async fn reports_uplink_shaping_and_sets_its_rules() {
     drop(commands);
     cancel.cancel();
     assert_eq!(running.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn hotspots_load_from_the_store_and_readings_are_cached() {
+    let sysfs = Sysfs::new();
+    let (kernel, _changes) = FakeKernel::new(board_tables());
+    let module = NetModule::with_kernel(NetSettings::default(), kernel, sysfs.path());
+    let interfaces = serde_json::Map::new();
+    // No hotspots in the store: the shadow value is an empty array.
+    assert_eq!(module.hotspots(&interfaces).await, json!([]));
+
+    module
+        .cellular_store
+        .set(super::cellular::Hotspot {
+            name: "home".into(),
+            vendor: super::cellular::Vendor::Netgear,
+            interface: "eth9".into(),
+            host: Some("192.0.2.1".into()),
+            port: 80,
+            credential: None,
+        })
+        .unwrap();
+    // The interface is absent, so the hotspot reads as an error — but it stays in the list with
+    // its configuration, and the reading is cached so the second call matches the first without
+    // polling again.
+    let first = module.hotspots(&interfaces).await;
+    assert_eq!(first[0]["name"], json!("home"));
+    assert_eq!(first[0]["vendor"], json!("netgear"));
+    assert!(first[0]["error"].as_str().unwrap().contains("eth9"));
+    assert_eq!(
+        module.hotspots(&interfaces).await,
+        first,
+        "served from the cache"
+    );
 }
