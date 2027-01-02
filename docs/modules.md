@@ -250,7 +250,7 @@ The network interfaces, read-only over rtnetlink. Needs no extra permissions and
 | Addresses | `ipv4` (`a.b.c.d/n`), `ipv6` (address, prefix, scope, flags), `default_routes` |
 | Routing | `source_route`: `{table, rule}` when `helios-routes` gives the interface its own table; `rule` is true once each address has its `from` rule |
 | Public address | `public_ipv4`: `{address, checked_at}`, from the bootstrap API's egress echo, for each interface with `rule: true`, or with `public_address_via = "interface"`, each with an IPv4 default route (`public_address_check`) |
-| Wi-Fi | `wifi`: `ssid`, `bssid`, `frequency_mhz`, `signal_dbm` (in 5 dB steps), from nl80211 |
+| Wi-Fi | `wifi`, the network it's joined to (`null` for an access point): `ssid`, `bssid`, `frequency_mhz`, `signal_dbm` (in 5 dB steps), from nl80211 |
 | Shaping | `shaping`, on each interface a rule matches: `rate_kbps` (the rate applied now), `state` (`applied`, `foreign_qdisc`, `failed` with `error`), `queue` (`cake`, `htb`), `control` and `stream`'s `sent_bytes`, `backlog_bytes`, `drops`, and for an automatic rule `auto`: `start_kbps`, `min_kbps`, `max_kbps`, `phase` (`fast_start`, `tracking`), `signal` (`srtla`, `none`), `delay_ms`, `baseline_ms` |
 
 - **Public address checks:** at start, when the uplink's address or route changes, and about

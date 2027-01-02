@@ -407,11 +407,22 @@ fn a_built_in_modem_is_cellular_and_kept_when_others_are_left_out() {
         info_kind: Some("rmnet".into()),
         ..tables.links[0].clone()
     });
+    // Idle channels, which make way like virtual interfaces.
+    for index in 31..38 {
+        tables.links.push(super::netlink::Link {
+            index,
+            name: format!("rmnet_data{}", index - 30),
+            flags: 0,
+            info_kind: Some("rmnet".into()),
+            ..tables.links[0].clone()
+        });
+    }
     // No device in sysfs for any of them.
     let snapshot = build(&tables, Path::new("/nonexistent"), &NetSettings::default());
     assert!(snapshot.truncated);
     assert_eq!(snapshot.interfaces["rmnet_data0"]["kind"], "cellular");
     assert_eq!(snapshot.interfaces["ath00"]["kind"], "virtual");
+    assert!(!snapshot.interfaces.contains_key("rmnet_data1"));
 }
 
 #[test]

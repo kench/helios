@@ -5,8 +5,8 @@ An OpenWrt 23.05 package (`.ipk`) of the Helios agent for the GL.iNet Mudi 7 (GL
 addresses and each uplink's public IPv4). The design is LLD 19. It's installed by hand; there's no
 package feed.
 
-**Not run on the router yet.** It has been installed and started only in OpenWrt 23.05.4's arm64
-root filesystem under emulation, where the `net` module can't run.
+**Not provisioned on a router yet.** It installs on a Mudi 7, and `helios net list` works there.
+The service itself has run only under emulation.
 
 ## Build
 
@@ -55,8 +55,9 @@ opkg install /tmp/helios_*.ipk
 /usr/lib/helios/helios net list
 ```
 
-Check that the modem's interfaces (`rmnet_data0`, `rmnet_data1`) have the kind `cellular`, and that
-each uplink in use has an IPv4 default route in `default_routes`: the public address check goes by
+`net list` uses the default settings, not `helios.toml`'s, so it also lists the kernel's tunnel
+devices and says `truncated`. Check that the modem's interface in use (such as `rmnet_data0`) has
+the kind `cellular`, and that each uplink in use has an IPv4 default route in `default_routes`: the public address check goes by
 that. `opkg remove helios` takes it off again, and leaves `/etc/helios` if it holds a token.
 
 ## Provision

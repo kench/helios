@@ -121,6 +121,13 @@ pub(crate) struct Link {
     pub(crate) info_kind: Option<String>,
 }
 
+impl Link {
+    /// Whether it's a channel of a Qualcomm modem built into the SoC.
+    pub(crate) fn is_rmnet(&self) -> bool {
+        self.info_kind.as_deref() == Some("rmnet")
+    }
+}
+
 /// One address (`RTM_NEWADDR`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Address {

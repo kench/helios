@@ -80,6 +80,28 @@ fn reads_the_joined_network() {
 }
 
 #[test]
+fn an_access_point_is_not_joined_to_anything() {
+    let parse = |mode: u32| {
+        let interface = reply(
+            31,
+            0,
+            &[
+                attribute(NL80211_ATTR_IFTYPE, &mode.to_ne_bytes()),
+                attribute(NL80211_ATTR_SSID, b"GL-E5800"),
+                attribute(NL80211_ATTR_WIPHY_FREQ, &2462u32.to_ne_bytes()),
+            ],
+        );
+        parse_interface(&[interface], 31).unwrap()
+    };
+    let joined = Some(("GL-E5800".to_owned(), Some(2462)));
+    assert_eq!(parse(NL80211_IFTYPE_STATION), joined);
+    assert_eq!(parse(NL80211_IFTYPE_P2P_CLIENT), joined);
+    for (mode, name) in [(3, "access point"), (4, "its VLAN"), (9, "P2P group owner")] {
+        assert_eq!(parse(mode), None, "{name}");
+    }
+}
+
+#[test]
 fn reads_the_access_point_and_its_signal() {
     let info = |signal: Option<i8>, average: Option<i8>| {
         let mut nested = Vec::new();

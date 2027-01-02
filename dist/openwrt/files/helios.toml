@@ -7,8 +7,10 @@
 # region from it.
 url        = "https://API.execute-api.us-west-2.amazonaws.com/STAGE/v1"
 ca         = "/etc/helios/amazon-root-cas.pem"
-# One named port: the firmware can randomise Wi-Fi addresses.
+# One named port: the firmware can randomise Wi-Fi addresses. The chip's own address is a
+# placeholder, and the firmware sets the router's at boot, so use the one it has now.
 interfaces = ["eth0"]
+mac_addresses = "assigned"
 timeout_ms = 10000
 challenge_key_label = "challenge-key"
 
@@ -39,7 +41,9 @@ warn_offset_s = 60
 # refused.
 enabled = true
 read_only = true
-exclude = ["veth*"]
+# The kernel's tunnel and placeholder devices, and the link under the modem's channels.
+exclude = ["veth*", "dummy*", "ifb*", "tunl0", "gre0", "gretap0", "erspan0", "ip_vti0",
+           "ip6_vti0", "ip6tnl0", "ip6gre0", "sit0", "rmnet_ipa0"]
 # Each uplink's public address, checked by binding to its interface: GL.iNet's multi-WAN does
 # the routing, not helios-routes.
 public_address_check = true
