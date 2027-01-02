@@ -62,12 +62,6 @@ that. `opkg remove helios` takes it off again, and leaves `/etc/helios` if it ho
 
 ## Provision
 
-The device needs an identity with the `router` role, which helios-contract and helios-cloud don't
-have yet. After that, it needs the token in `/etc/helios/token/tokens`, Amazon's root CAs in
-`/etc/helios/amazon-root-cas.pem`, and `/etc/helios/helios.toml` from the template, with the API's
-`execute-api` address. Then:
-
-```sh
-/etc/init.d/helios restart
-tail -f /var/log/helios/helios.log
-```
+helios-provisioning's `prepare-mudi.sh` does it from a Mac or a Linux computer, over SSH: the
+router makes its own key, `helios.toml` is made from the package's template, and the device is
+registered with the `router` role. That repository's `mudi/README.md` is the procedure.
