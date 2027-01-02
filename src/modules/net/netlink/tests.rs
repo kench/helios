@@ -69,10 +69,33 @@ fn parses_links() {
             mtu: Some(1500),
             oper_state: 6,
             carrier: Some(true),
+            info_kind: None,
         }
     );
     assert_eq!(tables.links[1].mac, None);
     assert_eq!(tables.links[1].carrier, Some(false));
+}
+
+#[test]
+fn reads_a_links_kind() {
+    let parse = |linkinfo: Vec<u8>| {
+        let body = with_attributes(
+            vec![0u8; IFINFOMSG_LEN],
+            &[
+                (IFLA_IFNAME, b"rmnet_data0\0".to_vec()),
+                (0x8000 | IFLA_LINKINFO, linkinfo),
+            ],
+        );
+        link(&body).unwrap().unwrap().info_kind
+    };
+    // IFLA_INFO_DATA (2) beside the kind, as the kernel sends it.
+    let nested = with_attributes(
+        Vec::new(),
+        &[(IFLA_INFO_KIND, b"rmnet\0".to_vec()), (2, vec![0; 4])],
+    );
+    assert_eq!(parse(nested).as_deref(), Some("rmnet"));
+    assert_eq!(parse(Vec::new()), None);
+    assert_eq!(parse(vec![0xff; 4]), None, "malformed: no kind, no error");
 }
 
 #[test]
@@ -412,6 +435,7 @@ fn clear_empties_one_table() {
             mtu: None,
             oper_state: 0,
             carrier: None,
+            info_kind: None,
         }],
         addresses: vec![Address {
             index: 1,

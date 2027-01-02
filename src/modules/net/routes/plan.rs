@@ -214,6 +214,7 @@ mod tests {
             mtu: None,
             oper_state: 6,
             carrier: Some(true),
+            info_kind: None,
         }
     }
 

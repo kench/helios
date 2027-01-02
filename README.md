@@ -48,6 +48,7 @@ Each module is a Cargo feature and is off by default.
 | --- | --- |
 | Scanner (PROXmobil3, armv7) | `cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.28 --features module-barcode,module-checkin,module-display,module-usb` |
 | Boards (Raspberry Pi 5, Orange Pi 5 Plus) | the release workflow's package: `module-usb,module-stream,module-net,module-gps,module-ptz,module-web` |
+| GL.iNet Mudi 7 (OpenWrt) | [`dist/openwrt/`](dist/openwrt/README.md): `module-net`, with OpenWrt's toolchain |
 | Provisioning computer | `cargo build --release` |
 
 ## Running

@@ -2,7 +2,9 @@
 //! egress echo (`GET …/v1/device/egress`, IAM-signed, the device role only) what address it sees
 //! a request come from, with the request bound to the uplink's IPv4 address so source routing
 //! sends it out of that uplink. Only uplinks with a source route are checked: without one the
-//! answer would be the main default route's.
+//! answer would be the main default route's. Where something else does the routing (GL.iNet's
+//! multi-WAN; LLD 19, section 6.2), [`Via::Interface`] binds it to the uplink's interface too, and
+//! every interface with an IPv4 default route is checked.
 //!
 //! The public address is personal data (the owner's home connection): it goes to the `net`
 //! shadow only, never to the log.
@@ -18,6 +20,7 @@ use aws_credential_types::provider::ProvideCredentials;
 use hyper::Request;
 use hyper::body::Bytes;
 use rustls::{ClientConfig, RootCertStore};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -40,12 +43,26 @@ const LIMITS: Limits = Limits {
     max_body: 4096,
 };
 
+/// `modules.net.public_address_via`: how a check leaves through its uplink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Via {
+    /// Bound to the uplink's address, with the source routes `helios-routes` sets up.
+    #[default]
+    SourceRoute,
+    /// Bound to the uplink's interface as well (`SO_BINDTODEVICE`), with no source routes.
+    /// Unprivileged from Linux 5.7.
+    Interface,
+}
+
 /// Asks the echo what address a request from `source` arrives from.
 pub(crate) trait Probe: Send + Sync + 'static {
-    /// The public address, or a short reason for the shadow (`timeout`, `http 403`...).
+    /// The public address, or a short reason for the shadow (`timeout`, `http 403`...). With an
+    /// `interface`, the request is bound to it as well as to `source`.
     fn check(
         &self,
         source: Ipv4Addr,
+        interface: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<IpAddr, String>> + Send + '_>>;
 }
 
@@ -108,7 +125,7 @@ impl EgressClient {
         })
     }
 
-    async fn ask(&self, source: Ipv4Addr) -> Result<IpAddr, String> {
+    async fn ask(&self, source: Ipv4Addr, interface: Option<String>) -> Result<IpAddr, String> {
         let credentials = self
             .credentials
             .provide_credentials()
@@ -140,6 +157,7 @@ impl EgressClient {
             Bytes::new(),
             LIMITS,
             IpAddr::V4(source),
+            interface.as_deref(),
         )
         .await
         .map_err(|error| match error {
@@ -159,8 +177,9 @@ impl Probe for EgressClient {
     fn check(
         &self,
         source: Ipv4Addr,
+        interface: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<IpAddr, String>> + Send + '_>> {
-        Box::pin(self.ask(source))
+        Box::pin(self.ask(source, interface))
     }
 }
 
@@ -294,12 +313,20 @@ impl Checks {
     }
 }
 
-/// The uplinks to check in a `net` report: interfaces whose `source_route.rule` is true, with
-/// their first IPv4 address.
-pub(crate) fn uplinks(interfaces: &serde_json::Map<String, Value>) -> Vec<(String, Ipv4Addr)> {
+/// The uplinks to check in a `net` report, with their first IPv4 address: interfaces whose
+/// `source_route.rule` is true, or with [`Via::Interface`], those with an IPv4 default route.
+pub(crate) fn uplinks(
+    interfaces: &serde_json::Map<String, Value>,
+    via: Via,
+) -> Vec<(String, Ipv4Addr)> {
     interfaces
         .iter()
-        .filter(|(_, interface)| interface["source_route"]["rule"] == true)
+        .filter(|(_, interface)| match via {
+            Via::SourceRoute => interface["source_route"]["rule"] == true,
+            Via::Interface => interface["default_routes"]
+                .as_array()
+                .is_some_and(|routes| routes.iter().any(|route| route["family"] == "ipv4")),
+        })
         .filter_map(|(name, interface)| {
             let first = interface["ipv4"].as_array()?.first()?.as_str()?;
             let address = first.split('/').next()?.parse().ok()?;

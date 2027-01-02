@@ -87,6 +87,9 @@ enabled = true
 exclude = ["veth*"]              # interface names to leave out; a trailing * matches a prefix
 public_address_check = true      # each source-routed uplink's public IPv4 (public_ipv4), from the
                                  # bootstrap API's IAM-signed egress echo, every ~15 minutes
+# public_address_via = "source_route"   # "interface": bind each check to the uplink's interface
+                                 # instead, for every interface with an IPv4 default route, where
+                                 # helios-routes doesn't run (OpenWrt). Needs Linux 5.7 or later
 read_only = false                # true: report only, refusing the Wi-Fi and shaping commands
                                  # (net.wifi.set, net.wifi.remove, net.shaping.set), where the
                                  # system manages the network (DSM)

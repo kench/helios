@@ -52,7 +52,7 @@ pub(crate) fn build_with(
         .links
         .iter()
         .filter(|link| link.flags & IFF_LOOPBACK == 0 && !settings.excludes(&link.name))
-        .map(|link| (link, Device::read(sysfs, &link.name)))
+        .map(|link| (link, Device::read(sysfs, link)))
         .collect();
     // Real adapters first, so the limit drops virtual ones.
     links.sort_by(|(a, a_device), (b, b_device)| {
@@ -264,15 +264,18 @@ struct Device {
 }
 
 impl Device {
-    fn read(sysfs: &Path, name: &str) -> Self {
-        let dir = sysfs.join("class/net").join(name);
+    fn read(sysfs: &Path, link: &Link) -> Self {
+        let dir = sysfs.join("class/net").join(&link.name);
         let device = dir.join("device");
         let real = std::fs::canonicalize(&device).ok();
         let driver = std::fs::read_link(device.join("driver"))
             .ok()
             .and_then(|link| link.file_name()?.to_str().map(str::to_owned));
-        let wwan = read_attr(&dir.join("uevent"))
-            .is_some_and(|uevent| uevent.lines().any(|line| line == "DEVTYPE=wwan"))
+        // A modem built into the SoC (Qualcomm's rmnet, as on the GL.iNet Mudi 7) has no device in
+        // sysfs, only its kind of link.
+        let wwan = link.info_kind.as_deref() == Some("rmnet")
+            || read_attr(&dir.join("uevent"))
+                .is_some_and(|uevent| uevent.lines().any(|line| line == "DEVTYPE=wwan"))
             || matches!(driver.as_deref(), Some("qmi_wwan" | "cdc_mbim"));
         let kind = if dir.join("wireless").exists() || dir.join("phy80211").exists() {
             "wifi"

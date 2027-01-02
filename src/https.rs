@@ -181,7 +181,9 @@ pub async fn send(
 
 /// [`send`], with the connection's source address bound to `source`, so it leaves through the
 /// uplink that has that address when source routing is set up (LLD 3, sections 3.3 and 5).
-/// Only the endpoint's addresses in `source`'s family are tried.
+/// Only the endpoint's addresses in `source`'s family are tried. With an `interface`, the
+/// connection is also bound to it (`SO_BINDTODEVICE`), so it leaves there without source routing
+/// (LLD 19, section 6.2); that needs Linux 5.7 or later, or `CAP_NET_RAW`.
 ///
 /// # Errors
 ///
@@ -193,6 +195,7 @@ pub async fn send_from(
     body: Bytes,
     limits: Limits,
     source: IpAddr,
+    interface: Option<&str>,
 ) -> Result<Response, HttpsError> {
     let request = request
         .header(HOST, &endpoint.authority)
@@ -200,7 +203,7 @@ pub async fn send_from(
         .body(Full::new(body))?;
     tokio::time::timeout(
         limits.total_timeout,
-        exchange(endpoint, tls, request, limits, Some(source)),
+        exchange(endpoint, tls, request, limits, Some((source, interface))),
     )
     .await
     .map_err(|_| HttpsError::Timeout(limits.total_timeout))?
@@ -211,7 +214,7 @@ async fn exchange(
     tls: Arc<ClientConfig>,
     request: Request<Full<Bytes>>,
     limits: Limits,
-    source: Option<IpAddr>,
+    source: Option<(IpAddr, Option<&str>)>,
 ) -> Result<Response, HttpsError> {
     let tcp = tokio::time::timeout(
         limits.connect_timeout,
@@ -260,10 +263,15 @@ const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// IPv4, starting with the resolver's first choice, and each next one is tried
 /// [`ATTEMPT_DELAY`] after the previous (or as soon as it fails). The first to connect wins. So
 /// an endpoint with IPv6 addresses still connects promptly where IPv6 is advertised but broken.
-/// With a `source`, each socket is bound to it and only addresses in its family are tried.
-async fn connect(host: &str, port: u16, source: Option<IpAddr>) -> io::Result<TcpStream> {
+/// With a `source`, each socket is bound to its address, and to its interface if it names one,
+/// and only addresses in its family are tried.
+async fn connect(
+    host: &str,
+    port: u16,
+    source: Option<(IpAddr, Option<&str>)>,
+) -> io::Result<TcpStream> {
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
-    let Some(source) = source else {
+    let Some((source, interface)) = source else {
         return race(interleave(addresses), ATTEMPT_DELAY, TcpStream::connect).await;
     };
     let addresses: Vec<SocketAddr> = addresses
@@ -276,14 +284,21 @@ async fn connect(host: &str, port: u16, source: Option<IpAddr>) -> io::Result<Tc
             "the host has no address in the source address's family",
         ));
     }
-    race(addresses, ATTEMPT_DELAY, move |address| async move {
-        let socket = if address.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
-        socket.bind(SocketAddr::new(source, 0))?;
-        socket.connect(address).await
+    let interface = interface.map(str::to_owned);
+    race(addresses, ATTEMPT_DELAY, move |address| {
+        let interface = interface.clone();
+        async move {
+            let socket = if address.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            if let Some(interface) = interface {
+                socket.bind_device(Some(interface.as_bytes()))?;
+            }
+            socket.bind(SocketAddr::new(source, 0))?;
+            socket.connect(address).await
+        }
     })
     .await
 }
@@ -495,15 +510,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let source: IpAddr = "127.0.0.2".parse().unwrap();
-        let (connected, accepted) =
-            tokio::join!(connect("127.0.0.1", port, Some(source)), listener.accept());
+        let (connected, accepted) = tokio::join!(
+            connect("127.0.0.1", port, Some((source, None))),
+            listener.accept()
+        );
         assert_eq!(connected.unwrap().local_addr().unwrap().ip(), source);
         assert_eq!(
             accepted.unwrap().1.ip(),
             source,
             "the server sees the bound source"
         );
-        let error = connect("127.0.0.1", port, Some("::1".parse().unwrap()))
+        let error = connect("127.0.0.1", port, Some(("::1".parse().unwrap(), None)))
             .await
             .unwrap_err();
         assert_eq!(
@@ -511,6 +528,21 @@ mod tests {
             io::ErrorKind::NotFound,
             "no IPv6 address for it"
         );
+    }
+
+    #[tokio::test]
+    async fn binds_the_interface() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let source: IpAddr = "127.0.0.2".parse().unwrap();
+        let stream = connect("127.0.0.1", port, Some((source, Some("lo"))))
+            .await
+            .unwrap();
+        assert_eq!(stream.local_addr().unwrap().ip(), source);
+        let error = connect("127.0.0.1", port, Some((source, Some("no-such-if0"))))
+            .await
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ENODEV), "{error}");
     }
 
     #[tokio::test]
@@ -533,6 +565,7 @@ mod tests {
             Bytes::new(),
             limits,
             "127.0.0.1".parse().unwrap(),
+            None,
         )
         .await
         .unwrap_err();
