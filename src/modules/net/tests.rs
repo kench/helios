@@ -1026,6 +1026,19 @@ async fn sets_removes_and_lists_mobile_hotspots() {
     assert_eq!(none["hotspot"]["security"], "none");
     next_report(&mut reports).await;
 
+    // No host: accepted, and the summary carries none (it's auto-detected at read time).
+    let auto = ask(
+        &commands,
+        "cellular.set",
+        json!({"name": "auto", "vendor": "netgear", "interface": "eth4"}),
+    )
+    .await;
+    let Outcome::Ok(auto) = auto else {
+        panic!("not ok: {auto:?}")
+    };
+    assert!(auto["hotspot"].get("host").is_none(), "{auto:?}");
+    next_report(&mut reports).await;
+
     for (args, code) in [
         (
             json!({"name": "x", "vendor": "nokia", "interface": "eth1", "host": "h"}),
@@ -1040,7 +1053,11 @@ async fn sets_removes_and_lists_mobile_hotspots() {
             "INVALID_INTERFACE",
         ),
         (
-            json!({"name": "x", "vendor": "netgear", "interface": "eth1"}),
+            json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "has space"}),
+            "INVALID_HOST",
+        ),
+        (
+            json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": 80}),
             "INVALID_HOST",
         ),
         (
@@ -1570,7 +1587,7 @@ async fn hotspots_load_from_the_store_and_readings_are_cached() {
             name: "home".into(),
             vendor: super::cellular::Vendor::Netgear,
             interface: "eth9".into(),
-            host: "192.0.2.1".into(),
+            host: Some("192.0.2.1".into()),
             port: 80,
             credential: None,
         })

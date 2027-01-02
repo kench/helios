@@ -451,6 +451,7 @@ async fn sets_and_removes_mobile_hotspots() {
     for bad in [
         json!("not an object"),
         json!({"vendor": "netgear", "interface": "eth1", "host": "h"}),
+        json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": 123}),
         json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "h", "port": "80"}),
         json!({"name": "x", "vendor": "netgear", "interface": "eth1", "host": "h", "credential": "s"}),
     ] {
@@ -474,11 +475,11 @@ async fn sets_and_removes_mobile_hotspots() {
         .unwrap();
     assert_eq!(rejected.status, 400);
 
-    // The device answering without a hotspot is an internal error.
+    // The device answering without a hotspot is an internal error. This body also omits host
+    // (the optional field), so the auto-detect path is exercised here too.
     let device = setup.device.clone();
     let bad_answer_path = path.clone();
-    let good_body =
-        json!({"name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1"});
+    let good_body = json!({"name": "home", "vendor": "netgear", "interface": "eth1"});
     let call =
         tokio::spawn(
             async move { handle(&device, "PUT", &bad_answer_path, &[], &good_body).await },

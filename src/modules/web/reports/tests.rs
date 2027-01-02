@@ -161,9 +161,10 @@ fn shows_public_addresses_only_when_asked() {
 #[test]
 fn shows_hotspots_with_their_reading_and_no_secret() {
     let net = json!({"hotspots": [
-        {"name": "home", "vendor": "netgear", "interface": "eth1", "host": "192.168.1.1",
-         "port": 80, "security": "password", "operator": "Telco", "technology": "5G",
-         "roaming": null, "error": null},
+        // An auto-detect hotspot: no configured host, the polled address in the reading.
+        {"name": "home", "vendor": "netgear", "interface": "eth1",
+         "port": 80, "security": "password", "address": "192.168.1.1",
+         "operator": "Telco", "technology": "5G", "roaming": null, "error": null},
         {"name": "van", "vendor": "glinet", "interface": "eth2", "host": "192.168.8.1",
          "port": 22, "security": "password", "error": "interface eth2 is not present"},
         {"vendor": "netgear", "interface": "eth3", "host": "192.168.1.1"}
@@ -178,9 +179,21 @@ fn shows_hotspots_with_their_reading_and_no_secret() {
     assert_eq!(hotspots[0]["name"], "home");
     assert_eq!(hotspots[0]["operator"], "Telco");
     assert_eq!(hotspots[0]["security"], "password");
+    assert_eq!(
+        hotspots[0]["address"], "192.168.1.1",
+        "the polled address is shown"
+    );
+    assert!(
+        hotspots[0].get("host").is_none(),
+        "no configured host override for an auto-detected hotspot"
+    );
     assert!(
         hotspots[0].get("roaming").is_none(),
         "a null reading field is left out"
+    );
+    assert_eq!(
+        hotspots[1]["host"], "192.168.8.1",
+        "an override host is shown"
     );
     assert_eq!(hotspots[1]["error"], "interface eth2 is not present");
 }

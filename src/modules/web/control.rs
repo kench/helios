@@ -421,7 +421,7 @@ async fn cellular_set(device: &Device, body: &Value) -> Answer {
         return Answer::error(400, "ValidationException", "the body is an object");
     };
     let mut args = Map::new();
-    for field in ["name", "vendor", "interface", "host"] {
+    for field in ["name", "vendor", "interface"] {
         match object.get(field).and_then(Value::as_str) {
             Some(value) => {
                 args.insert(field.into(), json!(value));
@@ -434,6 +434,14 @@ async fn cellular_set(device: &Device, body: &Value) -> Answer {
                 );
             }
         }
+    }
+    // host is optional: omitted, the device auto-detects it from the interface's gateway.
+    match object.get("host") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(host)) => {
+            args.insert("host".into(), json!(host));
+        }
+        Some(_) => return Answer::error(400, "ValidationException", "host must be a string"),
     }
     match object.get("port") {
         None | Some(Value::Null) => {}

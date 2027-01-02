@@ -135,10 +135,13 @@ pub(crate) enum Vendor {
 
 /// Reads each stored hotspot's cellular details over the LAN, binding the request to its current
 /// uplink interface's address so it leaves through that uplink (two hotspots can share a LAN
-/// address such as `192.168.1.1`). The credential is already the plaintext the device opened at
-/// set time. Returns a map from the hotspot's **name** to its report (or an `{"error": ...}`
-/// object when the read failed); a hotspot whose interface is absent reads as such an error, so
-/// the reported entry never silently vanishes when an uplink is down.
+/// address such as `192.168.1.1`). The address polled is the hotspot's `host` override, or, when
+/// it has none, the interface's current IPv4 default gateway (auto-detected afresh each cycle, so
+/// it follows DHCP changes and moves). The credential is already the plaintext the device opened
+/// at set time. Returns a map from the hotspot's **name** to its report (or an `{"error": ...}`
+/// object when the read failed, including when the interface is absent or has no gateway to
+/// auto-detect), so the reported entry never silently vanishes when an uplink is down. Each
+/// report carries the `address` actually polled.
 pub(crate) async fn collect(
     hotspots: &[Hotspot],
     interfaces: &Map<String, Value>,
@@ -152,23 +155,32 @@ pub(crate) async fn collect(
             );
             continue;
         };
+        // The address to poll: the override, or the interface's current IPv4 default gateway.
+        let Some(host) = hotspot.host.clone().or_else(|| gateway_address(interface)) else {
+            reports.insert(
+                hotspot.name.clone(),
+                json!({ "error": format!(
+                    "no IPv4 gateway on {}; give a host to override", hotspot.interface
+                ) }),
+            );
+            continue;
+        };
         let source = source_address(interface);
-        let host = &hotspot.host;
         let port = hotspot.port;
         let credential = hotspot.credential.clone();
-        let value = match hotspot.vendor {
-            Vendor::Netgear => match netgear::Client::new(host, port, source, credential)
+        let mut value = match hotspot.vendor {
+            Vendor::Netgear => match netgear::Client::new(&host, port, source, credential)
                 .fetch()
                 .await
             {
                 Ok(report) => report.to_value(),
                 Err(error) => json!({ "error": error.to_string() }),
             },
-            Vendor::Fujisoft => match fujisoft::Client::new(host, port, source).fetch().await {
+            Vendor::Fujisoft => match fujisoft::Client::new(&host, port, source).fetch().await {
                 Ok(report) => report.to_value(),
                 Err(error) => json!({ "error": error.to_string() }),
             },
-            Vendor::Glinet => match glinet::Client::new(host, port, source, credential)
+            Vendor::Glinet => match glinet::Client::new(&host, port, source, credential)
                 .fetch()
                 .await
             {
@@ -176,6 +188,11 @@ pub(crate) async fn collect(
                 Err(error) => json!({ "error": error.to_string() }),
             },
         };
+        // Record the address actually polled, so the console can show it (especially when
+        // auto-detected), beside the reading or the error.
+        if let Value::Object(object) = &mut value {
+            object.insert("address".to_owned(), json!(host));
+        }
         reports.insert(hotspot.name.clone(), value);
     }
     reports
@@ -187,6 +204,22 @@ fn source_address(interface: &Value) -> Option<IpAddr> {
     let first = interface.get("ipv4")?.as_array()?.first()?.as_str()?;
     let address = first.split('/').next().unwrap_or(first);
     address.parse().ok()
+}
+
+/// An interface's IPv4 default-route gateway, which a mobile hotspot's management address almost
+/// always is (LLD 3, section 9); used to auto-detect a hotspot's `host`. `None` when the interface
+/// has no IPv4 default route (it's down, or routes elsewhere).
+fn gateway_address(interface: &Value) -> Option<String> {
+    interface
+        .get("default_routes")?
+        .as_array()?
+        .iter()
+        .find_map(|route| {
+            (route.get("family").and_then(Value::as_str) == Some("ipv4"))
+                .then(|| route.get("gateway").and_then(Value::as_str))
+                .flatten()
+        })
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -259,7 +292,7 @@ mod tests {
             name: "home".to_owned(),
             vendor: Vendor::Netgear,
             interface: "eth9".to_owned(),
-            host: "192.0.2.1".to_owned(),
+            host: Some("192.0.2.1".to_owned()),
             port: 80,
             credential: None,
         }];
@@ -272,8 +305,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gateway_address_reads_the_ipv4_default_gateway() {
+        let interface = json!({"default_routes": [
+            {"family": "ipv6", "gateway": "fe80::1"},
+            {"family": "ipv4", "gateway": "192.168.8.1"}
+        ]});
+        assert_eq!(gateway_address(&interface).as_deref(), Some("192.168.8.1"));
+        assert_eq!(gateway_address(&json!({"default_routes": []})), None);
+        assert_eq!(
+            gateway_address(&json!({"default_routes": [{"family": "ipv4"}]})),
+            None,
+            "a default route without a gateway (a directly-attached link) doesn't count"
+        );
+        assert_eq!(gateway_address(&json!({})), None);
+    }
+
     #[tokio::test]
-    async fn collect_reads_a_present_hotspot_bound_to_its_address() {
+    async fn collect_without_a_host_or_a_gateway_is_an_error() {
+        let hotspots = [Hotspot {
+            name: "home".to_owned(),
+            vendor: Vendor::Netgear,
+            interface: "eth1".to_owned(),
+            host: None,
+            port: 80,
+            credential: None,
+        }];
+        // The interface is up but has no IPv4 default route, so there is nothing to auto-detect.
+        let interfaces = json!({"eth1": {"ipv4": ["192.168.1.2/24"]}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let reports = collect(&hotspots, &interfaces).await;
+        assert!(
+            reports["home"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("gateway")),
+            "{reports:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_auto_detects_the_host_from_the_interface_gateway() {
         use std::convert::Infallible;
 
         use http_body_util::Full;
@@ -310,18 +383,26 @@ mod tests {
             name: "home".to_owned(),
             vendor: Vendor::Netgear,
             interface: "eth1".to_owned(),
-            host: "127.0.0.1".to_owned(),
+            host: None,
             port,
             credential: None,
         }];
-        // The interface's address is bound as the source (Linux routes all of 127/8 to loopback).
-        let interfaces = json!({"eth1": {"ipv4": ["127.0.0.1/8"]}})
-            .as_object()
-            .unwrap()
-            .clone();
+        // No host is set: it is auto-detected from the interface's IPv4 default gateway. The
+        // interface's address is bound as the source (Linux routes all of 127/8 to loopback).
+        let interfaces = json!({"eth1": {
+            "ipv4": ["127.0.0.1/8"],
+            "default_routes": [{"family": "ipv4", "gateway": "127.0.0.1"}]
+        }})
+        .as_object()
+        .unwrap()
+        .clone();
         let reports = collect(&hotspots, &interfaces).await;
         assert_eq!(reports["home"]["operator"], json!("Example Mobile"));
         assert_eq!(reports["home"]["technology"], json!("5G"));
+        assert_eq!(
+            reports["home"]["address"], "127.0.0.1",
+            "the polled address is reported back"
+        );
     }
 
     #[tokio::test]
@@ -362,7 +443,7 @@ mod tests {
             name: "fs030w".to_owned(),
             vendor: Vendor::Fujisoft,
             interface: "eth1".to_owned(),
-            host: "127.0.0.1".to_owned(),
+            host: Some("127.0.0.1".to_owned()),
             port,
             // A credential the FS030W does not need; it is simply unused.
             credential: Some(Credential::password("unused".to_owned())),

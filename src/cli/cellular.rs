@@ -27,8 +27,9 @@ pub(super) enum Command {
         vendor: String,
         /// The uplink interface that reaches it.
         interface: String,
-        /// The hotspot's management address (its default gateway).
-        host: String,
+        /// The hotspot's management address. Omit to auto-detect it from the interface's default
+        /// gateway at read time; give it only to override that.
+        host: Option<String>,
         /// The management port (default 80, or 22 for GL.iNet over SSH).
         #[arg(long)]
         port: Option<u16>,
@@ -190,7 +191,7 @@ mod tests {
             name: name.into(),
             vendor: vendor.into(),
             interface: "eth1".into(),
-            host: "192.168.1.1".into(),
+            host: Some("192.168.1.1".into()),
             port: None,
             username: None,
             password_file: None,
@@ -221,7 +222,7 @@ mod tests {
             name: "fs030w".into(),
             vendor: "fujisoft".into(),
             interface: "eth1".into(),
-            host: "192.168.1.1".into(),
+            host: Some("192.168.1.1".into()),
             port: None,
             username: None,
             password_file: None,
@@ -229,6 +230,28 @@ mod tests {
         };
         fixture.run(command, &[]).0.unwrap();
         assert_eq!(fixture.list()["hotspots"][0]["security"], json!("none"));
+    }
+
+    #[test]
+    fn a_hotspot_without_a_host_is_stored_for_auto_detection() {
+        let fixture = Fixture::new();
+        let command = Command::Add {
+            name: "home".into(),
+            vendor: "netgear".into(),
+            interface: "eth1".into(),
+            host: None,
+            port: None,
+            username: None,
+            password_file: None,
+            no_credential: true,
+        };
+        fixture.run(command, &[]).0.unwrap();
+        let stored = fixture.store.load().unwrap();
+        assert_eq!(stored[0].host, None, "no host means auto-detect");
+        assert!(
+            fixture.list()["hotspots"][0].get("host").is_none(),
+            "an auto-detected hotspot lists no host"
+        );
     }
 
     #[test]
@@ -241,7 +264,7 @@ mod tests {
             name: "mudi".into(),
             vendor: "glinet".into(),
             interface: "eth1".into(),
-            host: "192.168.1.1".into(),
+            host: Some("192.168.1.1".into()),
             port: Some(22),
             username: Some("root".into()),
             password_file: Some(file),
@@ -266,7 +289,7 @@ mod tests {
             name: "home".into(),
             vendor: "netgear".into(),
             interface: "eth1".into(),
-            host: "192.168.1.1".into(),
+            host: Some("192.168.1.1".into()),
             port: None,
             username: None,
             password_file: Some(file),

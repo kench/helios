@@ -908,17 +908,21 @@ fn hotspot_summary(hotspot: &Value) -> Option<Value> {
     let name = string(hotspot, &["name"])?;
     let vendor = string(hotspot, &["vendor"])?;
     let interface = string(hotspot, &["interface"])?;
-    let host = string(hotspot, &["host"])?;
     let mut out = json!({
         "name": name,
         "vendor": vendor,
         "interface": interface,
-        "host": host,
         "port": hotspot.get("port").and_then(Value::as_u64),
         "security": string(hotspot, &["security"]).unwrap_or("none"),
     });
-    // The latest reading, when the hotspot has been read: the signal fields, or an error.
+    // The configured host override, when set (absent means the address is auto-detected).
+    if let Some(host) = string(hotspot, &["host"]) {
+        out["host"] = json!(host);
+    }
+    // The latest reading, when the hotspot has been read: the address polled and the signal
+    // fields, or an error.
     for key in [
+        "address",
         "operator",
         "technology",
         "roaming",

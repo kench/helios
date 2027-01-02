@@ -67,8 +67,12 @@ pub(crate) struct Hotspot {
     /// The uplink interface that currently reaches it; reassignable, so a hotspot can move
     /// between uplinks.
     pub(crate) interface: String,
-    /// The hotspot's management address on the LAN (its default gateway).
-    pub(crate) host: String,
+    /// The hotspot's management address on the LAN. `None` (the usual case) means auto-detect:
+    /// use the interface's current IPv4 default gateway at read time, which follows DHCP changes
+    /// and moves between uplinks. Set it only to override that, for a device whose management
+    /// address isn't its gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host: Option<String>,
     /// The web interface's TCP port (or the SSH port for a GL.iNet device).
     #[serde(default = "default_port")]
     pub(crate) port: u16,
@@ -96,7 +100,7 @@ impl Hotspot {
         if !valid_interface(&self.interface) {
             return Err(Refused::InvalidInterface);
         }
-        if !valid_host(&self.host) {
+        if self.host.as_deref().is_some_and(|host| !valid_host(host)) {
             return Err(Refused::InvalidHost);
         }
         if self.port == 0 {
@@ -105,16 +109,20 @@ impl Hotspot {
         Ok(())
     }
 
-    /// What may be shown: everything but the secret (only whether a credential is set).
+    /// What may be shown: everything but the secret (only whether a credential is set). `host` is
+    /// present only when it's an explicit override; absent means the address is auto-detected.
     pub(crate) fn summary(&self) -> Value {
-        json!({
+        let mut summary = json!({
             "name": self.name,
             "vendor": self.vendor,
             "interface": self.interface,
-            "host": self.host,
             "port": self.port,
             "security": if self.credential.is_some() { "password" } else { "none" },
-        })
+        });
+        if let Some(host) = &self.host {
+            summary["host"] = json!(host);
+        }
+        summary
     }
 }
 
@@ -290,7 +298,7 @@ mod tests {
             name: name.to_owned(),
             vendor: Vendor::Netgear,
             interface: "eth1".to_owned(),
-            host: "192.168.1.1".to_owned(),
+            host: Some("192.168.1.1".to_owned()),
             port: 80,
             credential: None,
         }
@@ -317,11 +325,20 @@ mod tests {
         );
         assert_eq!(
             Hotspot {
-                host: "has space".to_owned(),
+                host: Some("has space".to_owned()),
                 ..hotspot("x")
             }
             .check(),
             Err(Refused::InvalidHost)
+        );
+        assert!(
+            Hotspot {
+                host: None,
+                ..hotspot("x")
+            }
+            .check()
+            .is_ok(),
+            "no host is fine: it is auto-detected at read time"
         );
         assert_eq!(
             Hotspot {
@@ -357,13 +374,13 @@ mod tests {
         store.set(hotspot("home")).unwrap();
         store
             .set(Hotspot {
-                host: "192.168.8.1".to_owned(),
+                host: Some("192.168.8.1".to_owned()),
                 ..hotspot("home")
             })
             .unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded.len(), 1, "same name replaces");
-        assert_eq!(loaded[0].host, "192.168.8.1");
+        assert_eq!(loaded[0].host.as_deref(), Some("192.168.8.1"));
 
         store.set(hotspot("work")).unwrap();
         assert_eq!(store.load().unwrap().len(), 2);

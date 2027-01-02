@@ -647,15 +647,16 @@ impl NetModule {
         }
     }
 
-    /// `net.cellular.set {name, vendor, interface, host, port?, credential?}`: adds or replaces a
-    /// hotspot (section 9). `credential` is `{username?, secret}` plaintext, or
-    /// `{username?, sealed: {enc, ct}}` sealed to the device for this hotspot name, as the Control
-    /// API sends it; the device stores the opened secret.
+    /// `net.cellular.set {name, vendor, interface, host?, port?, credential?}`: adds or replaces a
+    /// hotspot (section 9). `host` is optional — absent, the hotspot's address is auto-detected
+    /// from the interface's default gateway each read. `credential` is `{username?, secret}`
+    /// plaintext, or `{username?, sealed: {enc, ct}}` sealed to the device for this hotspot name,
+    /// as the Control API sends it; the device stores the opened secret.
     async fn cellular_set(&self, args: Value) -> (Outcome, bool) {
         let Value::Object(mut args) = args else {
             return (
                 invalid_args(
-                    "net.cellular.set takes {name, vendor, interface, host, port?, credential?}",
+                    "net.cellular.set takes {name, vendor, interface, host?, port?, credential?}",
                 ),
                 false,
             );
@@ -682,8 +683,11 @@ impl NetModule {
         else {
             return (refusal_hotspot(&store::Refused::InvalidInterface), false);
         };
-        let Some(host) = args.get("host").and_then(Value::as_str).map(str::to_owned) else {
-            return (refusal_hotspot(&store::Refused::InvalidHost), false);
+        // host is optional: absent means auto-detect from the interface's gateway at read time.
+        let host = match args.get("host") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(host)) => Some(host.clone()),
+            Some(_) => return (refusal_hotspot(&store::Refused::InvalidHost), false),
         };
         let port = match args.get("port") {
             None | Some(Value::Null) => cellular::DEFAULT_PORT,
