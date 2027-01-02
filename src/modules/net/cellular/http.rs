@@ -112,26 +112,42 @@ impl Client {
     /// Opens a TCP connection, bound to the source address when one is set (so the request leaves
     /// through that uplink).
     async fn connect(&self) -> io::Result<TcpStream> {
-        let Some(source) = self.source else {
-            return TcpStream::connect((self.host.as_str(), self.port)).await;
-        };
-        let address = lookup_host((self.host.as_str(), self.port))
-            .await?
-            .find(|address| address.is_ipv4() == source.is_ipv4())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "the host has no address in the source address's family",
-                )
-            })?;
-        let socket = if source.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
-        socket.bind(SocketAddr::new(source, 0))?;
-        socket.connect(address).await
+        connect(&self.host, self.port, self.source).await
     }
+}
+
+/// Opens a TCP connection to `host:port`, bound to `source` when one is given (so the request
+/// leaves through that uplink). Shared with the adapters that don't speak HTTP, such as the SSH
+/// one.
+///
+/// # Errors
+///
+/// An [`io::Error`] if the host can't be resolved in the source's address family, or the
+/// connection can't be made.
+pub(crate) async fn connect(
+    host: &str,
+    port: u16,
+    source: Option<IpAddr>,
+) -> io::Result<TcpStream> {
+    let Some(source) = source else {
+        return TcpStream::connect((host, port)).await;
+    };
+    let address = lookup_host((host, port))
+        .await?
+        .find(|address| address.is_ipv4() == source.is_ipv4())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the host has no address in the source address's family",
+            )
+        })?;
+    let socket = if source.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.bind(SocketAddr::new(source, 0))?;
+    socket.connect(address).await
 }
 
 /// A complete response.

@@ -7,15 +7,17 @@
 //! uplink, Helios asks the hotspot over the LAN in the vendor's own way.
 //!
 //! Each vendor has an adapter that produces a [`CellularReport`]: [`netgear`] (Nighthawk M6 and
-//! M1) and [`fujisoft`] (+F FS030W), sharing the plain-HTTP client in [`http`]. The adapters are
-//! read-only clients, and their protocols were written from public documentation, not copied from
-//! any GPL-licensed implementation.
+//! M1) and [`fujisoft`] (+F FS030W) over the plain-HTTP client in [`http`], and [`glinet`]
+//! (GL.iNet Mudi 7) over SSH. The adapters are read-only clients, and their protocols were
+//! written from public documentation and live captures, not copied from any GPL-licensed
+//! implementation.
 //!
 //! [`Credential`] is the device-agnostic way to hold a hotspot's admin password (or other
 //! management secret); an adapter takes one and never learns how it was stored.
 
 pub(crate) mod credential;
 pub(crate) mod fujisoft;
+pub(crate) mod glinet;
 pub(crate) mod http;
 pub(crate) mod netgear;
 
@@ -125,6 +127,8 @@ pub(crate) enum Vendor {
     Netgear,
     /// Fujisoft +F FS030W: the `ajax_get.cgi` endpoints ([`fujisoft`]). Needs no credential.
     Fujisoft,
+    /// GL.iNet Mudi 7 (GL-E5800): `ubus` over SSH ([`glinet`]). Needs the root SSH credential.
+    Mudi,
 }
 
 /// `[[modules.net.cellular]]`: one hotspot an uplink reaches the internet through, and how to
@@ -240,6 +244,13 @@ pub(crate) async fn collect(
             }
             Vendor::Fujisoft => {
                 let client = fujisoft::Client::new(&hotspot.host, hotspot.port, source);
+                match client.fetch().await {
+                    Ok(report) => report.to_value(),
+                    Err(error) => json!({ "error": error.to_string() }),
+                }
+            }
+            Vendor::Mudi => {
+                let client = glinet::Client::new(&hotspot.host, hotspot.port, source, credential);
                 match client.fetch().await {
                     Ok(report) => report.to_value(),
                     Err(error) => json!({ "error": error.to_string() }),

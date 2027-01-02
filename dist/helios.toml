@@ -118,11 +118,12 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # be read is reported as its error. The request leaves through the named uplink, so two hotspots
 # can share a LAN address such as 192.168.1.1.
 # [[modules.net.cellular]]
-# vendor = "netgear"             # "netgear" (Nighthawk M6/MR6150 or M1/MR1100, model.json API) or
-#                                # "fujisoft" (+F FS030W, ajax_get.cgi; needs no credential)
+# vendor = "netgear"             # "netgear" (Nighthawk M6/MR6150 or M1/MR1100, model.json API),
+#                                # "fujisoft" (+F FS030W, ajax_get.cgi; needs no credential), or
+#                                # "mudi" (GL.iNet Mudi 7, ubus over SSH; needs the root credential)
 # interface = "eth1"             # the uplink interface that reaches the hotspot
 # host = "192.168.1.1"           # the hotspot's management address (its default gateway)
-# port = 80                      # the web interface's port (default 80)
+# port = 80                      # the web port, or the SSH port (22) for vendor = "mudi"
 # Some hotspots need the admin password to read their details. The credential is device-agnostic;
 # it is never logged, put in a shadow or passed as a process argument.
 # [modules.net.cellular.credential]
