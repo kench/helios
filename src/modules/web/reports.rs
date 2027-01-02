@@ -46,6 +46,8 @@ pub(crate) enum Read {
     GetLocation,
     /// `GET /v1/control/devices/{id}/wifi/networks`
     ListWifi,
+    /// `GET /v1/control/devices/{id}/cellular/hotspots`
+    ListHotspots,
     /// `GET /v1/control/devices/{id}/cameras`
     ListCameras,
     /// `GET /v1/control/devices/{id}/shaping`
@@ -80,6 +82,7 @@ pub(crate) fn answer(reports: Reports<'_>, read: &Read) -> Result<Value, Refusal
         }
         Read::GetLocation => location(reports.gps),
         Read::ListWifi => wifi(reports.net),
+        Read::ListHotspots => hotspots(reports.net),
         Read::ListCameras => cameras(reports.ptz),
         Read::GetShaping => shaping(reports.net),
     }
@@ -880,6 +883,60 @@ pub(crate) fn wifi_network(network: &Value) -> Option<Value> {
         "security": security,
         "hidden": boolean(network, &["hidden"]).unwrap_or(false),
     }))
+}
+
+// --- Mobile hotspots -------------------------------------------------------------------------
+
+/// The mobile hotspots the device polls for cellular details, as it reports them (never a
+/// credential: the device doesn't report the secret).
+fn hotspots(net: Option<&Value>) -> Result<Value, Refusal> {
+    let Some(report) = net.filter(|n| has(n, "hotspots")) else {
+        return Err(unavailable(
+            "The device doesn't report mobile hotspots (no net module, or its Helios predates hotspot reporting).",
+        ));
+    };
+    let hotspots: Vec<Value> = list(report, &["hotspots"])
+        .into_iter()
+        .filter_map(hotspot_summary)
+        .collect();
+    Ok(json!({ "hotspots": hotspots }))
+}
+
+/// One hotspot as the API shows it: its configuration (never the secret, only whether one is set)
+/// and its latest cellular reading, when there is one.
+fn hotspot_summary(hotspot: &Value) -> Option<Value> {
+    let name = string(hotspot, &["name"])?;
+    let vendor = string(hotspot, &["vendor"])?;
+    let interface = string(hotspot, &["interface"])?;
+    let host = string(hotspot, &["host"])?;
+    let mut out = json!({
+        "name": name,
+        "vendor": vendor,
+        "interface": interface,
+        "host": host,
+        "port": hotspot.get("port").and_then(Value::as_u64),
+        "security": string(hotspot, &["security"]).unwrap_or("none"),
+    });
+    // The latest reading, when the hotspot has been read: the signal fields, or an error.
+    for key in [
+        "operator",
+        "technology",
+        "roaming",
+        "cell_id",
+        "plmn",
+        "bands",
+        "lte",
+        "nr5g",
+        "error",
+    ] {
+        match hotspot.get(key) {
+            Some(value) if !value.is_null() => {
+                out[key] = value.clone();
+            }
+            _ => {}
+        }
+    }
+    Some(out)
 }
 
 // --- Cameras ---------------------------------------------------------------------------------

@@ -111,30 +111,15 @@ read_only = false                # true: report only, refusing the Wi-Fi and sha
 # match = "wwan*"
 # auto = true
 
-# Cellular hotspots (LLD 3, section 9): a mobile hotspot used as an uplink appears to the board
-# as an ordinary Ethernet or Wi-Fi interface, so its operator, technology and signal are read
-# over the LAN from the hotspot's own interface and reported under that interface's `cellular`
-# key in the net shadow. One entry per hotspot. Read at most once a minute; a hotspot that can't
-# be read is reported as its error. The request leaves through the named uplink, so two hotspots
-# can share a LAN address such as 192.168.1.1.
-# [[modules.net.cellular]]
-# vendor = "netgear"             # "netgear" (Nighthawk M6/MR6150 or M1/MR1100, model.json API),
-#                                # "fujisoft" (+F FS030W, ajax_get.cgi; needs no credential), or
-#                                # "mudi" (GL.iNet Mudi 7, ubus over SSH; needs the root credential)
-# interface = "eth1"             # the uplink interface that reaches the hotspot
-# host = "192.168.1.1"           # the hotspot's management address (its default gateway)
-# port = 80                      # the web port, or the SSH port (22) for vendor = "mudi"
-# Some hotspots need the admin password to read their details. The credential is device-agnostic;
-# it is never logged, put in a shadow or passed as a process argument.
-# [modules.net.cellular.credential]
-# secret = "the-admin-password"  # password-only web login (no user name)
-# username = "admin"             # only for devices that take a user name
-#
-# Or seal the secret to the device (as Wi-Fi passphrases are) so it is never in the clear in
-# config: the Control API seals it to the device's key, bound to "net.cellular.credential <iface>".
-# [modules.net.cellular.credential]
-# username = "admin"             # optional, as above
-# sealed = { enc = "<base64url>", ct = "<base64url>" }
+# Mobile hotspots (LLD 3, section 9): a mobile hotspot used as an uplink (a Netgear Nighthawk, a
+# Fujisoft FS030W or a GL.iNet Mudi) appears to the board as an ordinary Ethernet or Wi-Fi
+# interface, and Helios reads its operator, technology and signal over the LAN. Hotspots are not
+# configured here — they are added at run time, like Wi-Fi networks, so one can be moved between
+# interfaces under the same name and its admin password is never written to config:
+#   helios cellular add <name> netgear|fujisoft|mudi <interface> <host> [--port N] [--username U]
+# The password is read from the terminal, or a file (--password-file); --no-credential for a
+# device that needs none (the FS030W). Hotspots are reported under `net.hotspots` in the net
+# shadow, and over the Control API at /cellular/hotspots.
 
 [modules.gps]
 # The position, from gpsd (LLD 10): needs a Helios built with --features module-gps (the boards'

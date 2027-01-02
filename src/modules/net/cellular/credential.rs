@@ -17,15 +17,17 @@
 
 use std::fmt;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::identity::manager::IdentityState;
 use crate::identity::secrets::{Sealed, SecretError, open_sealed};
 
 /// A secret string: redacted in `Debug`, wiped on drop, and compared by value so the settings
-/// that hold it stay comparable.
-#[derive(Clone, Deserialize)]
+/// that hold it stay comparable. It serializes as its bare string, so the hotspot store holds it
+/// the way the Wi-Fi store holds a passphrase (a 0600 file, wiped on rewrite) — never in a shadow,
+/// an event or an argument list.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct SecretText(String);
 
@@ -64,25 +66,31 @@ impl Drop for SecretText {
 
 /// A management credential for a hotspot. Device-agnostic: an optional user name and a secret
 /// (password, passphrase or key material).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Credential {
     /// The user name, for devices that take one; `None` for password-only web UIs.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     username: Option<String>,
     /// The secret.
     secret: SecretText,
 }
 
 impl Credential {
-    /// A password-only credential (no user name). Credentials from config arrive through
-    /// `Deserialize`; this is for tests and programmatic construction.
-    #[cfg(test)]
-    pub(crate) fn password(secret: String) -> Self {
+    /// A credential from an optional user name and a secret. The Control API sends credentials
+    /// sealed or as plaintext command arguments that resolve through [`CredentialSource`]; this
+    /// builds one directly, for `helios cellular` and tests.
+    pub(crate) fn new(username: Option<String>, secret: String) -> Self {
         Self {
-            username: None,
+            username,
             secret: SecretText::new(secret),
         }
+    }
+
+    /// A password-only credential (no user name), for tests.
+    #[cfg(test)]
+    pub(crate) fn password(secret: String) -> Self {
+        Self::new(None, secret)
     }
 
     /// The user name, when the device takes one.

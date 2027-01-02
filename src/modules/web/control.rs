@@ -149,6 +149,7 @@ pub(crate) async fn handle(
             read(device, Read::GetUplinks { public_addresses }).await
         }
         ("GET", ["wifi", "networks"]) => read(device, Read::ListWifi).await,
+        ("GET", ["cellular", "hotspots"]) => read(device, Read::ListHotspots).await,
         ("GET", ["cameras"]) => read(device, Read::ListCameras).await,
         ("GET", ["shaping"]) => read(device, Read::GetShaping).await,
         ("PUT", ["shaping"]) => match shaping_args(body) {
@@ -183,6 +184,13 @@ pub(crate) async fn handle(
             match query.iter().find(|(k, _)| k == "ssid").map(|(_, v)| v) {
                 Some(ssid) => wifi_remove(device, ssid).await,
                 None => Answer::error(400, "ValidationException", "ssid is required"),
+            }
+        }
+        ("PUT", ["cellular", "hotspots"]) => cellular_set(device, body).await,
+        ("DELETE", ["cellular", "hotspots"]) => {
+            match query.iter().find(|(k, _)| k == "name").map(|(_, v)| v) {
+                Some(name) => cellular_remove(device, name).await,
+                None => Answer::error(400, "ValidationException", "name is required"),
             }
         }
         _ => unknown(),
@@ -384,7 +392,7 @@ async fn wifi_set(device: &Device, body: &Value) -> Answer {
         }
         Some(_) => return Answer::error(400, "ValidationException", "passphrase must be a string"),
     }
-    match wifi_command(device, "wifi.set", args).await {
+    match net_refusable_command(device, "wifi.set", args, "WifiNetworkRefused").await {
         Ok(result) => match result.get("network").and_then(reports::wifi_network) {
             Some(network) => Answer::ok(200, json!({ "network": network })),
             None => Answer::error(500, "InternalError", "The device's answer has no network."),
@@ -396,7 +404,7 @@ async fn wifi_set(device: &Device, body: &Value) -> Answer {
 async fn wifi_remove(device: &Device, ssid: &str) -> Answer {
     let mut args = Map::new();
     args.insert("ssid".into(), json!(ssid));
-    match wifi_command(device, "wifi.remove", args).await {
+    match net_refusable_command(device, "wifi.remove", args, "WifiNetworkRefused").await {
         Ok(result) => Answer::ok(
             200,
             json!({ "removed": result.get("removed").and_then(Value::as_bool).unwrap_or(false) }),
@@ -405,12 +413,72 @@ async fn wifi_remove(device: &Device, ssid: &str) -> Answer {
     }
 }
 
-/// Runs a net command; a failure is a WifiNetworkRefused, its code lower-cased as the reason,
-/// as the cloud answers it.
-async fn wifi_command(
+/// `PUT /cellular/hotspots`: adds or replaces a mobile hotspot (LLD 3, section 9). `credential`,
+/// when present, is passed through to the device as the command takes it (`{secret}` or
+/// `{sealed}`); the secret travels in the command, never in a process argument.
+async fn cellular_set(device: &Device, body: &Value) -> Answer {
+    let Some(object) = body.as_object() else {
+        return Answer::error(400, "ValidationException", "the body is an object");
+    };
+    let mut args = Map::new();
+    for field in ["name", "vendor", "interface", "host"] {
+        match object.get(field).and_then(Value::as_str) {
+            Some(value) => {
+                args.insert(field.into(), json!(value));
+            }
+            None => {
+                return Answer::error(
+                    400,
+                    "ValidationException",
+                    format!("{field} is required, a string"),
+                );
+            }
+        }
+    }
+    match object.get("port") {
+        None | Some(Value::Null) => {}
+        Some(Value::Number(port)) => {
+            args.insert("port".into(), json!(port));
+        }
+        Some(_) => return Answer::error(400, "ValidationException", "port must be a number"),
+    }
+    match object.get("credential") {
+        None | Some(Value::Null) => {}
+        Some(credential @ Value::Object(_)) => {
+            args.insert("credential".into(), credential.clone());
+        }
+        Some(_) => {
+            return Answer::error(400, "ValidationException", "credential must be an object");
+        }
+    }
+    match net_refusable_command(device, "cellular.set", args, "CellularHotspotRefused").await {
+        Ok(result) => match result.get("hotspot") {
+            Some(hotspot) => Answer::ok(200, json!({ "hotspot": hotspot })),
+            None => Answer::error(500, "InternalError", "The device's answer has no hotspot."),
+        },
+        Err(answer) => answer,
+    }
+}
+
+async fn cellular_remove(device: &Device, name: &str) -> Answer {
+    let mut args = Map::new();
+    args.insert("name".into(), json!(name));
+    match net_refusable_command(device, "cellular.remove", args, "CellularHotspotRefused").await {
+        Ok(result) => Answer::ok(
+            200,
+            json!({ "removed": result.get("removed").and_then(Value::as_bool).unwrap_or(false) }),
+        ),
+        Err(answer) => answer,
+    }
+}
+
+/// Runs a net command whose refusals the API models as `error` (a `…Refused` error), its code
+/// lower-cased as the reason, as the cloud answers it.
+async fn net_refusable_command(
     device: &Device,
     name: &str,
     args: Map<String, Value>,
+    error: &'static str,
 ) -> Result<Value, Answer> {
     let outcome = device
         .router
@@ -438,7 +506,7 @@ async fn wifi_command(
             };
             Err(Answer {
                 status: 409,
-                error: Some("WifiNetworkRefused"),
+                error: Some(error),
                 body: json!({ "reason": reason, "message": message }),
             })
         }

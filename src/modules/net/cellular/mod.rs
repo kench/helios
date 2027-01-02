@@ -20,20 +20,22 @@ pub(crate) mod fujisoft;
 pub(crate) mod glinet;
 pub(crate) mod http;
 pub(crate) mod netgear;
+pub(crate) mod store;
 
 use std::net::IpAddr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub(crate) use credential::{Credential, CredentialSource};
+pub(crate) use store::Hotspot;
 
 /// The value a Netgear modem reports for a metric it can't measure (LLD 3, section 9); other
 /// vendors reuse it as the "not available" sentinel.
 pub(crate) const NOT_AVAILABLE: i64 = -32768;
 
 /// The default TCP port of a hotspot's web interface (plain HTTP on the LAN).
-const DEFAULT_PORT: u16 = 80;
+pub(crate) const DEFAULT_PORT: u16 = 80;
 
 /// A radio measurement, in dB or dBm. Every field is optional: a modem reports only what the
 /// current radio access technology provides, and a sentinel reading becomes `None`.
@@ -120,7 +122,7 @@ impl CellularReport {
 }
 
 /// The hotspot vendors with an adapter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Vendor {
     /// Netgear Nighthawk (M6, M1): the `model.json` web API ([`netgear`]).
@@ -131,133 +133,50 @@ pub(crate) enum Vendor {
     Mudi,
 }
 
-/// `[[modules.net.cellular]]`: one hotspot an uplink reaches the internet through, and how to
-/// read its cellular details (LLD 3, section 9).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Hotspot {
-    /// Which adapter reads it.
-    pub(crate) vendor: Vendor,
-    /// The uplink interface that reaches it, so the request leaves through that uplink (two
-    /// hotspots can share a LAN address such as `192.168.1.1`).
-    pub(crate) interface: String,
-    /// The hotspot's management address on the LAN (its default gateway).
-    pub(crate) host: String,
-    /// The web interface's TCP port.
-    #[serde(default = "default_port")]
-    pub(crate) port: u16,
-    /// The management credential, when the device needs one to read its details. Plaintext or
-    /// sealed to the device (see [`CredentialSource`]).
-    #[serde(default)]
-    pub(crate) credential: Option<CredentialSource>,
-}
-
-fn default_port() -> u16 {
-    DEFAULT_PORT
-}
-
-impl Hotspot {
-    /// Checks the fields.
-    ///
-    /// # Errors
-    ///
-    /// A message naming the bad field if the interface name, host or port isn't usable.
-    pub(crate) fn check(&self) -> Result<(), String> {
-        if !valid_interface(&self.interface) {
-            return Err(format!(
-                "interface {:?} isn't an interface name (1 to 15 characters, no space, control \
-                 character or {:?})",
-                self.interface, '/'
-            ));
-        }
-        if !valid_host(&self.host) {
-            return Err(format!(
-                "host {:?} isn't a host name or address (1 to 253 characters, no space, control \
-                 character or {:?})",
-                self.host, '/'
-            ));
-        }
-        if self.port == 0 {
-            return Err("port must not be 0".to_owned());
-        }
-        Ok(())
-    }
-}
-
-/// An interface name that names a real interface: 1 to 15 characters, no `/`, space or control.
-fn valid_interface(name: &str) -> bool {
-    (1..=15).contains(&name.len())
-        && !name
-            .chars()
-            .any(|c| c == '/' || c.is_whitespace() || c.is_control())
-}
-
-/// A host the client can connect to: 1 to 253 characters, no `/`, space or control.
-fn valid_host(host: &str) -> bool {
-    (1..=253).contains(&host.len())
-        && !host
-            .chars()
-            .any(|c| c == '/' || c.is_whitespace() || c.is_control())
-}
-
-/// Reads each configured `hotspots`'s cellular details over the LAN, binding to the uplink
-/// interface's address so the request leaves through that uplink. `identity` opens any credential
-/// sealed to the device. Returns a map from interface name to the report (or an `{"error": ...}`
-/// object when the read or the credential failed), for the interfaces that are present in
-/// `interfaces`. A hotspot whose interface is absent is skipped.
+/// Reads each stored hotspot's cellular details over the LAN, binding the request to its current
+/// uplink interface's address so it leaves through that uplink (two hotspots can share a LAN
+/// address such as `192.168.1.1`). The credential is already the plaintext the device opened at
+/// set time. Returns a map from the hotspot's **name** to its report (or an `{"error": ...}`
+/// object when the read failed); a hotspot whose interface is absent reads as such an error, so
+/// the reported entry never silently vanishes when an uplink is down.
 pub(crate) async fn collect(
     hotspots: &[Hotspot],
     interfaces: &Map<String, Value>,
-    identity: Option<&tokio::sync::watch::Receiver<crate::identity::manager::IdentityState>>,
 ) -> Map<String, Value> {
     let mut reports = Map::new();
     for hotspot in hotspots {
         let Some(interface) = interfaces.get(&hotspot.interface) else {
+            reports.insert(
+                hotspot.name.clone(),
+                json!({ "error": format!("interface {} is not present", hotspot.interface) }),
+            );
             continue;
         };
         let source = source_address(interface);
-        let credential = match &hotspot.credential {
-            None => None,
-            Some(source) => {
-                // The secret binds to its interface, so a sealed credential can't be replayed for
-                // another uplink. helios-cloud seals with the same additional-authenticated data.
-                let aad = format!("net.cellular.credential {}", hotspot.interface);
-                match source.resolve(identity, aad.as_bytes()).await {
-                    Ok(credential) => Some(credential),
-                    Err(error) => {
-                        reports.insert(
-                            hotspot.interface.clone(),
-                            json!({ "error": format!("credential: {error}") }),
-                        );
-                        continue;
-                    }
-                }
-            }
-        };
+        let host = &hotspot.host;
+        let port = hotspot.port;
+        let credential = hotspot.credential.clone();
         let value = match hotspot.vendor {
-            Vendor::Netgear => {
-                let client = netgear::Client::new(&hotspot.host, hotspot.port, source, credential);
-                match client.fetch().await {
-                    Ok(report) => report.to_value(),
-                    Err(error) => json!({ "error": error.to_string() }),
-                }
-            }
-            Vendor::Fujisoft => {
-                let client = fujisoft::Client::new(&hotspot.host, hotspot.port, source);
-                match client.fetch().await {
-                    Ok(report) => report.to_value(),
-                    Err(error) => json!({ "error": error.to_string() }),
-                }
-            }
-            Vendor::Mudi => {
-                let client = glinet::Client::new(&hotspot.host, hotspot.port, source, credential);
-                match client.fetch().await {
-                    Ok(report) => report.to_value(),
-                    Err(error) => json!({ "error": error.to_string() }),
-                }
-            }
+            Vendor::Netgear => match netgear::Client::new(host, port, source, credential)
+                .fetch()
+                .await
+            {
+                Ok(report) => report.to_value(),
+                Err(error) => json!({ "error": error.to_string() }),
+            },
+            Vendor::Fujisoft => match fujisoft::Client::new(host, port, source).fetch().await {
+                Ok(report) => report.to_value(),
+                Err(error) => json!({ "error": error.to_string() }),
+            },
+            Vendor::Mudi => match glinet::Client::new(host, port, source, credential)
+                .fetch()
+                .await
+            {
+                Ok(report) => report.to_value(),
+                Err(error) => json!({ "error": error.to_string() }),
+            },
         };
-        reports.insert(hotspot.interface.clone(), value);
+        reports.insert(hotspot.name.clone(), value);
     }
     reports
 }
@@ -334,54 +253,23 @@ mod tests {
         assert_eq!(source_address(&json!({})), None);
     }
 
-    #[test]
-    fn checks_hotspot_fields() {
-        let ok = Hotspot {
-            vendor: Vendor::Netgear,
-            interface: "eth1".to_owned(),
-            host: "192.168.1.1".to_owned(),
-            port: 80,
-            credential: None,
-        };
-        assert!(ok.check().is_ok());
-
-        let bad_interface = Hotspot {
-            interface: "this-name-is-too-long".to_owned(),
-            ..ok.clone()
-        };
-        assert!(bad_interface.check().is_err());
-
-        let bad_host = Hotspot {
-            host: "has space".to_owned(),
-            ..ok.clone()
-        };
-        assert!(bad_host.check().is_err());
-
-        let bad_port = Hotspot { port: 0, ..ok };
-        assert!(bad_port.check().is_err());
-    }
-
-    #[test]
-    fn hotspot_parses_from_config_with_defaults() {
-        let hotspot: Hotspot =
-            toml::from_str("vendor = \"netgear\"\ninterface = \"eth1\"\nhost = \"192.168.1.1\"\n")
-                .unwrap();
-        assert_eq!(hotspot.vendor, Vendor::Netgear);
-        assert_eq!(hotspot.port, DEFAULT_PORT);
-        assert!(hotspot.credential.is_none());
-    }
-
     #[tokio::test]
-    async fn collect_skips_absent_interfaces() {
+    async fn collect_reports_an_absent_interface_as_an_error() {
         let hotspots = [Hotspot {
+            name: "home".to_owned(),
             vendor: Vendor::Netgear,
             interface: "eth9".to_owned(),
             host: "192.0.2.1".to_owned(),
             port: 80,
             credential: None,
         }];
-        let reports = collect(&hotspots, &Map::new(), None).await;
-        assert!(reports.is_empty(), "no interface, nothing polled");
+        let reports = collect(&hotspots, &Map::new()).await;
+        assert!(
+            reports["home"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("eth9")),
+            "an absent interface is reported, not dropped: {reports:?}"
+        );
     }
 
     #[tokio::test]
@@ -419,6 +307,7 @@ mod tests {
         });
 
         let hotspots = [Hotspot {
+            name: "home".to_owned(),
             vendor: Vendor::Netgear,
             interface: "eth1".to_owned(),
             host: "127.0.0.1".to_owned(),
@@ -430,36 +319,9 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let reports = collect(&hotspots, &interfaces, None).await;
-        assert_eq!(reports["eth1"]["operator"], json!("Example Mobile"));
-        assert_eq!(reports["eth1"]["technology"], json!("5G"));
-    }
-
-    #[tokio::test]
-    async fn collect_reports_a_credential_that_cannot_be_opened() {
-        let hotspots = [Hotspot {
-            vendor: Vendor::Netgear,
-            interface: "eth1".to_owned(),
-            host: "127.0.0.1".to_owned(),
-            port: 80,
-            credential: Some(
-                toml::from_str::<CredentialSource>("sealed = { enc = \"AA\", ct = \"BB\" }\n")
-                    .unwrap(),
-            ),
-        }];
-        let interfaces = json!({"eth1": {"ipv4": ["127.0.0.1/8"]}})
-            .as_object()
-            .unwrap()
-            .clone();
-        // With no identity the sealed credential can't be opened: reported as an error, and the
-        // hotspot is not polled.
-        let reports = collect(&hotspots, &interfaces, None).await;
-        assert!(
-            reports["eth1"]["error"]
-                .as_str()
-                .is_some_and(|error| error.contains("credential")),
-            "{reports:?}"
-        );
+        let reports = collect(&hotspots, &interfaces).await;
+        assert_eq!(reports["home"]["operator"], json!("Example Mobile"));
+        assert_eq!(reports["home"]["technology"], json!("5G"));
     }
 
     #[tokio::test]
@@ -497,22 +359,21 @@ mod tests {
         });
 
         let hotspots = [Hotspot {
+            name: "fs030w".to_owned(),
             vendor: Vendor::Fujisoft,
             interface: "eth1".to_owned(),
             host: "127.0.0.1".to_owned(),
             port,
-            // A plaintext credential the FS030W does not need; it resolves but is unused.
-            credential: Some(CredentialSource::Plain(
-                toml::from_str("secret = \"unused\"\n").unwrap(),
-            )),
+            // A credential the FS030W does not need; it is simply unused.
+            credential: Some(Credential::password("unused".to_owned())),
         }];
         let interfaces = json!({"eth1": {"ipv4": ["127.0.0.1/8"]}})
             .as_object()
             .unwrap()
             .clone();
-        let reports = collect(&hotspots, &interfaces, None).await;
-        assert_eq!(reports["eth1"]["operator"], json!("Example Mobile"));
-        assert_eq!(reports["eth1"]["technology"], json!("LTE"));
-        assert_eq!(reports["eth1"]["lte"]["rsrp_dbm"], json!(-95));
+        let reports = collect(&hotspots, &interfaces).await;
+        assert_eq!(reports["fs030w"]["operator"], json!("Example Mobile"));
+        assert_eq!(reports["fs030w"]["technology"], json!("LTE"));
+        assert_eq!(reports["fs030w"]["lte"]["rsrp_dbm"], json!(-95));
     }
 }
