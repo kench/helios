@@ -206,8 +206,8 @@ pub(crate) enum MudiError {
 
 /// Builds a report from a `cell_info` and an `info` document.
 fn parse(cell_info: &Value, info: &Value) -> CellularReport {
-    let slot = cell_info.get("slot").and_then(Value::as_i64);
-    let network_type = cell_info.get("network_type").and_then(Value::as_i64);
+    let slot = cell_info.get("slot").and_then(loose_i64);
+    let network_type = cell_info.get("network_type").and_then(loose_i64);
     let carriers = cell_info.get("signal").and_then(Value::as_array);
     let primary = carriers.and_then(|carriers| {
         carriers
@@ -258,10 +258,19 @@ fn metric(carrier: &Value, key: &str) -> Option<i64> {
     (value != NOT_AVAILABLE).then_some(value)
 }
 
+/// An integer from a JSON value that may be a number or a decimal string. GL.iNet's firmware
+/// reports some fields (notably the SIM `slot`) as strings, so a strict numeric read would miss
+/// them and a dual-SIM operator match would fall through to the first carrier.
+fn loose_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+}
+
 /// A carrier's band label: `nNN` when the carrier is NR, else `BNN`.
 fn band_of(carrier: &Value) -> Option<String> {
-    let band = carrier.get("band")?.as_i64()?;
-    let prefix = if carrier.get("network_type").and_then(Value::as_i64) == Some(NR_NETWORK_TYPE) {
+    let band = carrier.get("band").and_then(loose_i64)?;
+    let prefix = if carrier.get("network_type").and_then(loose_i64) == Some(NR_NETWORK_TYPE) {
         'n'
     } else {
         'B'
@@ -291,7 +300,7 @@ fn carrier_for_slot(info: &Value, slot: Option<i64>) -> Option<String> {
         else {
             return;
         };
-        if slot.is_some() && object.get("slot").and_then(Value::as_i64) == slot {
+        if slot.is_some() && object.get("slot").and_then(loose_i64) == slot {
             matched = Some(carrier.to_owned());
         } else if fallback.is_none() {
             fallback = Some(carrier.to_owned());
@@ -333,16 +342,21 @@ mod tests {
 
     const PASSWORD: &str = "admin-pw";
 
+    // The fixtures mirror live captures from a Mudi 7 on firmware 4.10 (GL.iNet), sanitised: the
+    // `slot` is a number in `cell_info` but the string "2" in `info`, `bandwidth` is a float, and
+    // the unused metrics read the -32768 sentinel.
     fn cell_info() -> Value {
         json!({
             "bus": "cpu", "slot": 2, "network_type": 5,
-            "tac": "1A2B", "cell_id": "0123456",
+            "tac": "585400", "cell_id": "1110F4139",
             "signal": [
-                {"ca": 0, "network_type": 5, "band": 25, "bandwidth": 20, "pci": 693,
-                 "earfcn": 389070, "rsrp": -99, "rsrq": -11, "sinr": 11, "rssi": -32768,
-                 "rsrp_level": 4, "strength": 4},
-                {"ca": 1, "network_type": 5, "band": 41, "rsrp": -112, "rsrq": -16, "strength": 2},
-                {"ca": 2, "network_type": 5, "band": 41, "rsrp": -112, "rsrq": -16, "strength": 2}
+                {"ca": 0, "network_type": 5, "band": 41, "bandwidth": 50.0, "pci": 497,
+                 "earfcn": 530190, "rsrp": -104, "rsrq": -13, "rssi": -32768, "sinr": 14,
+                 "rscp": -32768, "ecio": -32768, "snr": -32768, "strength": 4},
+                {"ca": 1, "network_type": 5, "band": 25, "bandwidth": 20.0, "rsrp": -119,
+                 "rsrq": -20, "rssi": -32768, "sinr": -32768, "strength": 2},
+                {"ca": 2, "network_type": 5, "band": 41, "bandwidth": 50.0, "rsrp": -104,
+                 "rsrq": -15, "rssi": -32768, "sinr": -32768, "strength": 3}
             ],
             "ret": 0, "resp": "Success"
         })
@@ -350,27 +364,42 @@ mod tests {
 
     fn info() -> Value {
         json!({
-            "bus": "cpu",
             "networks": [
-                {"slot": 1, "carrier": "Other Net", "iccid": "x"},
-                {"slot": 2, "carrier": "Example Mobile", "iccid": "y", "apn": "fast"}
-            ]
+                {"slot": "2", "bus": "cpu", "network_mode": "AUTO", "apn": "fast.example.com",
+                 "carrier": "T-Mobile", "dl_bandwidth": "50MHz", "network_interface": "modem_cpu"}
+            ],
+            "ret": 0, "resp": "Success"
         })
     }
 
     #[test]
     fn parses_the_active_sim_signal_operator_and_bands() {
         let report = parse(&cell_info(), &info());
-        assert_eq!(report.operator.as_deref(), Some("Example Mobile"));
+        // The operator matches on slot even though `info` reports it as the string "2".
+        assert_eq!(report.operator.as_deref(), Some("T-Mobile"));
         assert_eq!(report.technology.as_deref(), Some("5G"));
         // A 5G connection: the primary carrier is the NR signal.
-        assert_eq!(report.nr5g.rsrp_dbm, Some(-99));
-        assert_eq!(report.nr5g.sinr_db, Some(11));
+        assert_eq!(report.nr5g.rsrp_dbm, Some(-104));
+        assert_eq!(report.nr5g.rsrq_db, Some(-13));
+        assert_eq!(report.nr5g.sinr_db, Some(14));
         assert_eq!(report.nr5g.rssi_dbm, None, "the sentinel is absent");
         assert!(report.lte.is_empty());
-        assert_eq!(report.cell_id.as_deref(), Some("0123456"));
-        assert_eq!(report.bands, vec!["n25", "n41", "n41"]);
+        assert_eq!(report.cell_id.as_deref(), Some("1110F4139"));
+        assert_eq!(report.bands, vec!["n41", "n25", "n41"]);
         assert_eq!(report.roaming, None);
+    }
+
+    #[test]
+    fn a_string_slot_matches_the_active_numeric_sim() {
+        // A dual-SIM `info`: the match must pick the carrier of the active slot, not the first.
+        let info = json!({"networks": [
+            {"slot": "1", "carrier": "Other Net"},
+            {"slot": "2", "carrier": "T-Mobile"}
+        ]});
+        assert_eq!(
+            carrier_for_slot(&info, Some(2)).as_deref(),
+            Some("T-Mobile")
+        );
     }
 
     #[test]
@@ -511,9 +540,9 @@ mod tests {
             .fetch()
             .await
             .unwrap();
-        assert_eq!(report.operator.as_deref(), Some("Example Mobile"));
+        assert_eq!(report.operator.as_deref(), Some("T-Mobile"));
         assert_eq!(report.technology.as_deref(), Some("5G"));
-        assert_eq!(report.nr5g.rsrp_dbm, Some(-99));
+        assert_eq!(report.nr5g.rsrp_dbm, Some(-104));
     }
 
     #[tokio::test]
