@@ -21,6 +21,9 @@ start_service() {
 	group_exists helios || group_add_next helios >/dev/null
 	user_exists helios || user_add helios "" "$(group_add_next helios)"
 
+	# The helios user has to get into the folders made here, whatever umask this was run with.
+	umask 022
+
 	# OpenWrt has no /run, and one made here would be on flash, so its folder is a tmpfs.
 	mkdir -p "$RUN"
 	if ! grep -q " $RUN tmpfs " /proc/mounts; then
