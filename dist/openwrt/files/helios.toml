@@ -1,0 +1,50 @@
+# Helios config for OpenWrt (the GL.iNet Mudi 7): /etc/helios/helios.toml. No secrets go in this
+# file. The package installs it as helios.toml.template; provisioning makes helios.toml from it
+# (dist/openwrt/README.md). dist/helios.toml describes every setting.
+
+[bootstrap]
+# The API's execute-api address, not a custom domain: the public address check reads the AWS
+# region from it.
+url        = "https://API.execute-api.us-west-2.amazonaws.com/STAGE/v1"
+ca         = "/etc/helios/amazon-root-cas.pem"
+# One named port: the firmware can randomise Wi-Fi addresses. The chip's own address is a
+# placeholder, and the firmware sets the router's at boot, so use the one it has now.
+interfaces = ["eth0"]
+mac_addresses = "assigned"
+timeout_ms = 10000
+challenge_key_label = "challenge-key"
+
+[identity]
+pkcs11_module = "/usr/lib/helios/libsofthsm2.so"
+certificate   = "token"
+pin           = "bootstrap"
+allow_final_pin_try = false
+sign_timeout_ms     = 5000
+# The router runs on a battery: work on a copy in RAM, so losing power can't damage the token.
+token_copy    = "tmpfs"
+
+[aws]
+root_ca = "/etc/helios/amazon-root-cas.pem"
+
+[mqtt]
+port           = 8883
+keep_alive_s   = 60
+queue_messages = 1000
+commands       = ["topics", "aws-iot-commands"]
+helios_shadow_interval_s = 60
+
+[clock]
+warn_offset_s = 60
+
+[modules.net]
+# Report only: the router's firmware manages the network, so Wi-Fi and shaping commands are
+# refused.
+enabled = true
+read_only = true
+# The kernel's tunnel and placeholder devices, and the link under the modem's channels.
+exclude = ["veth*", "dummy*", "ifb*", "tunl0", "gre0", "gretap0", "erspan0", "ip_vti0",
+           "ip6_vti0", "ip6tnl0", "ip6gre0", "sit0", "rmnet_ipa0"]
+# Each uplink's public address, checked by binding to its interface: GL.iNet's multi-WAN does
+# the routing, not helios-routes.
+public_address_check = true
+public_address_via = "interface"

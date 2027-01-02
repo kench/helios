@@ -52,11 +52,15 @@ pub(crate) fn build_with(
         .links
         .iter()
         .filter(|link| link.flags & IFF_LOOPBACK == 0 && !settings.excludes(&link.name))
-        .map(|link| (link, Device::read(sysfs, &link.name)))
+        .map(|link| (link, Device::read(sysfs, link)))
         .collect();
-    // Real adapters first, so the limit drops virtual ones.
+    // Real adapters first, so the limit drops virtual ones, and a built-in modem's idle channels
+    // (the Mudi 7 has eight, and uses one or two).
+    let spare = |link: &Link, device: &Device| {
+        device.kind == "virtual" || (link.is_rmnet() && link.flags & IFF_UP == 0)
+    };
     links.sort_by(|(a, a_device), (b, b_device)| {
-        (a_device.kind == "virtual", &a.name).cmp(&(b_device.kind == "virtual", &b.name))
+        (spare(a, a_device), &a.name).cmp(&(spare(b, b_device), &b.name))
     });
     if links.len() > MAX_INTERFACES {
         links.truncate(MAX_INTERFACES);
@@ -264,15 +268,18 @@ struct Device {
 }
 
 impl Device {
-    fn read(sysfs: &Path, name: &str) -> Self {
-        let dir = sysfs.join("class/net").join(name);
+    fn read(sysfs: &Path, link: &Link) -> Self {
+        let dir = sysfs.join("class/net").join(&link.name);
         let device = dir.join("device");
         let real = std::fs::canonicalize(&device).ok();
         let driver = std::fs::read_link(device.join("driver"))
             .ok()
             .and_then(|link| link.file_name()?.to_str().map(str::to_owned));
-        let wwan = read_attr(&dir.join("uevent"))
-            .is_some_and(|uevent| uevent.lines().any(|line| line == "DEVTYPE=wwan"))
+        // A modem built into the SoC (Qualcomm's rmnet, as on the GL.iNet Mudi 7) has no device in
+        // sysfs, only its kind of link.
+        let wwan = link.is_rmnet()
+            || read_attr(&dir.join("uevent"))
+                .is_some_and(|uevent| uevent.lines().any(|line| line == "DEVTYPE=wwan"))
             || matches!(driver.as_deref(), Some("qmi_wwan" | "cdc_mbim"));
         let kind = if dir.join("wireless").exists() || dir.join("phy80211").exists() {
             "wifi"

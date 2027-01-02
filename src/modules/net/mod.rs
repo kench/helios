@@ -70,6 +70,9 @@ pub struct NetSettings {
     /// Check each source-routed uplink's public IPv4 address with the bootstrap API's egress
     /// echo (LLD 3, section 3), when Helios has a bootstrap service.
     pub(crate) public_address_check: bool,
+    /// How each check leaves through its uplink: `source_route` (with `helios-routes`) or
+    /// `interface` (LLD 19, section 6.2).
+    pub(crate) public_address_via: egress::Via,
     /// `[[modules.net.shaping]]`: uplink shaping's rules (LLD 3, section 11), in order, until
     /// the Control API sets its own.
     pub(crate) shaping: Vec<shaping::Rule>,
@@ -88,6 +91,7 @@ impl Default for NetSettings {
             enabled: true,
             exclude: vec!["veth*".into()],
             public_address_check: true,
+            public_address_via: egress::Via::default(),
             shaping: Vec::new(),
             shaping_delay_ms: shaping::DELAY_MS,
             read_only: false,
@@ -307,10 +311,13 @@ impl NetModule {
                 () = sleep_until(next_check) => {
                     if let (Some(probe), Some((name, source, _))) = (&self.egress, checks.next()) {
                         let probe = Arc::clone(probe);
+                        let interface = (self.settings.public_address_via
+                            == egress::Via::Interface)
+                            .then(|| name.clone());
                         running = Some(Running {
                             name,
                             source,
-                            task: tokio::spawn(async move { probe.check(source).await }),
+                            task: tokio::spawn(async move { probe.check(source, interface).await }),
                         });
                     }
                 }
@@ -383,7 +390,10 @@ impl NetModule {
         .map_err(|error| ModuleError(format!("reading the network tables: {error}")))?;
         let mut snapshot = snapshot;
         if self.egress.is_some() {
-            checks.sync(&egress::uplinks(&snapshot.interfaces), Instant::now());
+            checks.sync(
+                &egress::uplinks(&snapshot.interfaces, self.settings.public_address_via),
+                Instant::now(),
+            );
             for (name, interface) in &mut snapshot.interfaces {
                 interface["public_ipv4"] = checks.report(name);
             }

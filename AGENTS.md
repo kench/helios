@@ -13,7 +13,8 @@ Project Status and Handoff", then read the High-Level Design and the LLD for you
 - LLD 8: barcode;
 - LLD 14: ticket check-in (checkin);
 - LLD 9: display;
-- LLD 10: gps.
+- LLD 10: gps;
+- LLD 19: OpenWrt (the GL.iNet Mudi 7).
 
 ## Layout
 
@@ -31,10 +32,10 @@ src/cli/          the CLI's subcommands, including the root helpers that systemd
 src/service.rs    wires it all together
 contract/         submodule: helios-contract (API model, test vectors)
 dist/             example config, systemd units, Debian scripts, nginx/nftables/iproute2 files;
-                  synology/ is the Synology package
+                  synology/ is the Synology package, openwrt/ the OpenWrt one (GL.iNet Mudi 7)
 vendor/           submodules for the Synology package (OpenSSL, FFmpeg, x264, SRT, nginx,
-                  nginx-rtmp-module, SoftHSM2), built from source; skipped by checkouts
-                  (dist/synology/README.md)
+                  nginx-rtmp-module, SoftHSM2; the OpenWrt package uses OpenSSL and SoftHSM2),
+                  built from source; skipped by checkouts (dist/synology/README.md)
 tests/            integration tests; stream-e2e/ is the stream harness
 ```
 

@@ -1,0 +1,6 @@
+/etc/helios
+/etc/init.d/helios
+/etc/rc.d/K01helios
+/etc/rc.d/S99helios
+/lib/upgrade/keep.d/helios
+/usr/lib/helios

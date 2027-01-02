@@ -366,6 +366,7 @@ fn classifies_other_kinds_from_sysfs() {
                 mtu: None,
                 oper_state: 9,
                 carrier: None,
+                info_kind: None,
             })
             .collect(),
         ..Default::default()
@@ -385,6 +386,46 @@ fn classifies_other_kinds_from_sysfs() {
 }
 
 #[test]
+fn a_built_in_modem_is_cellular_and_kept_when_others_are_left_out() {
+    let mut tables = super::netlink::Tables::default();
+    for index in 0..20u32 {
+        tables.links.push(super::netlink::Link {
+            index,
+            name: format!("ath{index:02}"),
+            flags: IFF_UP,
+            mac: None,
+            permanent_mac: None,
+            mtu: None,
+            oper_state: 6,
+            carrier: Some(true),
+            info_kind: None,
+        });
+    }
+    tables.links.push(super::netlink::Link {
+        index: 30,
+        name: "rmnet_data0".into(),
+        info_kind: Some("rmnet".into()),
+        ..tables.links[0].clone()
+    });
+    // Idle channels, which make way like virtual interfaces.
+    for index in 31..38 {
+        tables.links.push(super::netlink::Link {
+            index,
+            name: format!("rmnet_data{}", index - 30),
+            flags: 0,
+            info_kind: Some("rmnet".into()),
+            ..tables.links[0].clone()
+        });
+    }
+    // No device in sysfs for any of them.
+    let snapshot = build(&tables, Path::new("/nonexistent"), &NetSettings::default());
+    assert!(snapshot.truncated);
+    assert_eq!(snapshot.interfaces["rmnet_data0"]["kind"], "cellular");
+    assert_eq!(snapshot.interfaces["ath00"]["kind"], "virtual");
+    assert!(!snapshot.interfaces.contains_key("rmnet_data1"));
+}
+
+#[test]
 fn reports_a_permanent_mac_only_when_it_differs() {
     let mut tables = super::netlink::Tables::default();
     for (index, name, permanent) in [
@@ -400,6 +441,7 @@ fn reports_a_permanent_mac_only_when_it_differs() {
             mtu: Some(1500),
             oper_state: 2,
             carrier: Some(false),
+            info_kind: None,
         });
     }
     let snapshot = build(&tables, Path::new("/nonexistent"), &NetSettings::default());
@@ -423,6 +465,7 @@ fn keeps_the_shadow_small() {
             mtu: None,
             oper_state: 6,
             carrier: Some(true),
+            info_kind: None,
         });
     }
     let sysfs = Sysfs::new();
@@ -484,12 +527,20 @@ fn settings_check_patterns() {
             enabled: true,
             exclude: vec![bad.into()],
             public_address_check: true,
+            public_address_via: super::egress::Via::SourceRoute,
             read_only: false,
             shaping: Vec::new(),
             shaping_delay_ms: 30,
         };
         assert!(settings.check().is_err(), "{bad:?}");
     }
+    let via = |text: &str| toml::from_str::<NetSettings>(text).map(|s| s.public_address_via);
+    assert_eq!(via(""), Ok(super::egress::Via::SourceRoute));
+    assert_eq!(
+        via("public_address_via = \"interface\""),
+        Ok(super::egress::Via::Interface)
+    );
+    assert!(via("public_address_via = \"vpn\"").is_err());
     let delay: NetSettings = toml::from_str("shaping_delay_ms = 45").unwrap();
     assert_eq!(delay.check().unwrap().unwrap().shaping_delay_ms, 45);
     assert_eq!(NetSettings::default().shaping_delay_ms, 30);
@@ -626,6 +677,56 @@ async fn next_report(reports: &mut crate::mqtt::shadow::TestReports) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checks_public_addresses_by_interface_without_source_routes() {
+    let sysfs = board_sysfs();
+    // The modem also gets an IPv4 default route, as GL.iNet's multi-WAN gives each uplink.
+    let mut tables = board_tables();
+    let (_, routes) = tables
+        .iter_mut()
+        .find(|(dump, _)| *dump == Dump::Routes)
+        .unwrap();
+    routes.splice(0..0, default_route(false, Some(7), None, 1024, None));
+    let (kernel, _changes) = FakeKernel::new(tables);
+    let probe = Arc::new(super::egress::tests::FakeProbe {
+        answer: Ok("203.0.113.7".parse().unwrap()),
+        asked: std::sync::Mutex::new(Vec::new()),
+    });
+    let settings = NetSettings {
+        public_address_via: super::egress::Via::Interface,
+        ..NetSettings::default()
+    };
+    let module = Arc::new(
+        NetModule::with_kernel(
+            settings,
+            Arc::clone(&kernel) as Arc<dyn Kernel>,
+            sysfs.path(),
+        )
+        .with_probe(Arc::clone(&probe) as Arc<dyn super::egress::Probe>),
+    );
+    let (ctx, mut reports, _requests) = context(sysfs.path());
+    let cancel = ctx.cancel.clone();
+    let running = tokio::spawn({
+        let module = Arc::clone(&module);
+        async move { module.run(ctx).await }
+    });
+    // wwan0 has no source rule, so only this mode checks it.
+    while next_report(&mut reports).await["interfaces"]["wwan0"]["public_ipv4"].is_null() {}
+    let asked = probe.asked.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .any(|(_, interface)| interface.as_deref() == Some("wwan0")),
+        "{asked:?}"
+    );
+    assert!(
+        asked.iter().all(|(_, interface)| interface.is_some()),
+        "{asked:?}"
+    );
+    cancel.cancel();
+    running.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reports_each_routed_uplinks_public_address() {
     let sysfs = board_sysfs();
     let (view_tx, mut view) = tokio::sync::watch::channel(Value::Null);
@@ -667,7 +768,7 @@ async fn reports_each_routed_uplinks_public_address() {
     );
     assert_eq!(
         *probe.asked.lock().unwrap(),
-        vec![std::net::Ipv4Addr::new(192, 168, 5, 31)],
+        vec![(std::net::Ipv4Addr::new(192, 168, 5, 31), None)],
         "asked once, from Ethernet's address"
     );
     // The stream daemon's view follows: kind, metric and the public address.

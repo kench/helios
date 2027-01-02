@@ -48,8 +48,11 @@ const IFLA_ADDRESS: u16 = 1;
 const IFLA_IFNAME: u16 = 3;
 const IFLA_MTU: u16 = 4;
 const IFLA_OPERSTATE: u16 = 16;
+const IFLA_LINKINFO: u16 = 18;
 const IFLA_CARRIER: u16 = 33;
 const IFLA_PERM_ADDRESS: u16 = 54;
+/// Nested in `IFLA_LINKINFO`.
+const IFLA_INFO_KIND: u16 = 1;
 
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
@@ -114,6 +117,15 @@ pub(crate) struct Link {
     /// `IF_OPER_*`.
     pub(crate) oper_state: u8,
     pub(crate) carrier: Option<bool>,
+    /// The kind of virtual link (`IFLA_INFO_KIND`), such as `bridge` or `rmnet`.
+    pub(crate) info_kind: Option<String>,
+}
+
+impl Link {
+    /// Whether it's a channel of a Qualcomm modem built into the SoC.
+    pub(crate) fn is_rmnet(&self) -> bool {
+        self.info_kind.as_deref() == Some("rmnet")
+    }
 }
 
 /// One address (`RTM_NEWADDR`).
@@ -470,22 +482,36 @@ fn link(payload: &[u8]) -> io::Result<Option<Link>> {
         mtu: None,
         oper_state: 0,
         carrier: None,
+        info_kind: None,
     };
     for (kind, value) in attributes(&payload[IFINFOMSG_LEN..])? {
         match kind {
             IFLA_IFNAME => {
-                let name = value.split(|&b| b == 0).next().unwrap_or_default();
-                link.name = String::from_utf8_lossy(name).into_owned();
+                link.name = text(value);
             }
             IFLA_ADDRESS => link.mac = hardware_address(value),
             IFLA_PERM_ADDRESS => link.permanent_mac = hardware_address(value),
             IFLA_MTU => link.mtu = u32_of(value),
             IFLA_OPERSTATE => link.oper_state = value.first().copied().unwrap_or(0),
             IFLA_CARRIER => link.carrier = value.first().map(|&carrier| carrier != 0),
+            IFLA_LINKINFO => {
+                // Only a hint: one that can't be read doesn't fail the whole dump.
+                link.info_kind = attributes(value)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|(kind, _)| *kind == IFLA_INFO_KIND)
+                    .map(|(_, value)| text(value));
+            }
             _ => {}
         }
     }
     Ok((!link.name.is_empty()).then_some(link))
+}
+
+/// A NUL-terminated string attribute.
+fn text(value: &[u8]) -> String {
+    let text = value.split(|&b| b == 0).next().unwrap_or_default();
+    String::from_utf8_lossy(text).into_owned()
 }
 
 fn hardware_address(value: &[u8]) -> Option<Vec<u8>> {

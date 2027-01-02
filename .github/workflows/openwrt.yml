@@ -1,0 +1,107 @@
+# Builds the OpenWrt package of Helios (dist/openwrt/README.md) for the GL.iNet Mudi 7
+# (aarch64_cortex-a53, OpenWrt 23.05, musl). Runs on pull requests that change the build, and by
+# hand (Actions tab, or `gh workflow run openwrt.yml --ref <branch>`); the package is the
+# helios-openwrt-ipk artifact. Its version is <Helios version>-<run number>.
+name: OpenWrt
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/openwrt.yml"
+      - "dist/openwrt/**"
+      - "dist/synology/bin/helios-supervise"
+      - "dist/synology/vendor-version.sh"
+      - "vendor/openssl"
+      - "vendor/SoftHSMv2"
+      - ".gitmodules"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TARGET: aarch64-unknown-linux-musl
+  OPENWRT_TOOLCHAIN: /tmp/openwrt-toolchain
+
+jobs:
+  package:
+    name: Build the .ipk
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            autoconf automake libtool pkg-config shellcheck qemu-user-static
+          rustup toolchain install
+          rustup target add "$TARGET"
+
+      - name: Check the scripts
+        run: shellcheck dist/openwrt/*.sh dist/openwrt/files/helios-run
+
+      # Pinned by SHA-256 in the script; fetched again only when the pin changes.
+      - name: Cache the toolchain
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.OPENWRT_TOOLCHAIN }}
+          key: openwrt-toolchain-${{ hashFiles('dist/openwrt/toolchain.sh') }}
+
+      - name: Fetch the toolchain
+        run: dist/openwrt/toolchain.sh "$OPENWRT_TOOLCHAIN"
+
+      - name: Check out the vendored sources
+        run: |
+          git submodule update --init --depth 1 --checkout vendor/openssl vendor/SoftHSMv2
+          git submodule status vendor/openssl vendor/SoftHSMv2 | tee vendor-commits
+
+      - name: Cache SoftHSM2
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: softhsm
+          key: openwrt-softhsm-${{ hashFiles('vendor-commits', 'dist/openwrt/build-softhsm.sh', 'dist/openwrt/toolchain.sh') }}
+
+      - name: Build SoftHSM2
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: dist/openwrt/build-softhsm.sh softhsm
+
+      - name: Build Helios
+        run: dist/openwrt/build-helios.sh
+
+      # Helios makes a token with the built SoftHSM2, under emulation: a static Helios, or a
+      # library musl can't load, fails here.
+      - name: Check that Helios loads SoftHSM2
+        run: |
+          work=$(mktemp -d)
+          mkdir "$work/tokens"
+          printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$work/tokens" \
+            >"$work/softhsm2.conf"
+          (umask 077; openssl rand -hex 16 >"$work/so-pin"; openssl rand -hex 16 >"$work/pin")
+          SOFTHSM2_CONF="$work/softhsm2.conf" qemu-aarch64-static -L "$OPENWRT_TOOLCHAIN" \
+            "target/$TARGET/release/helios" provision init-token \
+            --module "$PWD/softhsm/libsofthsm2.so" --so-pin-file "$work/so-pin" \
+            --pin-file "$work/pin"
+
+      - name: Pack
+        run: |
+          helios_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          dist/openwrt/build-ipk.sh "$helios_version-$GITHUB_RUN_NUMBER" \
+            "target/$TARGET/release/helios" softhsm ipk
+          ls -l ipk
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: helios-openwrt-ipk
+          path: ipk/*.ipk
+          if-no-files-found: error

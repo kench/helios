@@ -1,0 +1,8 @@
+#!/bin/sh
+# What helios-supervise runs, as the helios user, each time Helios starts: prepares the token's
+# working copy (LLD 1, section 4.12), then becomes Helios, as helios.service does on the boards.
+helios=/usr/lib/helios/helios
+
+"$helios" --config /etc/helios/helios.toml token prepare --source /etc/helios/softhsm2.conf || exit
+export SOFTHSM2_CONF=/run/helios/token/softhsm2.conf
+exec "$helios" --config /etc/helios/helios.toml

@@ -1,6 +1,8 @@
 //! The joined Wi-Fi network over nl80211 (LLD 3, section 10.5): for a Wi-Fi interface, the
 //! network's SSID and frequency (`NL80211_CMD_GET_INTERFACE`) and the access point's MAC and
-//! signal (`NL80211_CMD_GET_STATION`; in station mode the one station is the access point).
+//! signal (`NL80211_CMD_GET_STATION`; in station mode the one station is the access point). An
+//! interface that is an access point itself isn't joined to anything, and its stations are its
+//! clients, so nothing is read from it.
 //!
 //! nl80211 is a generic-netlink family, so its id is looked up first (`CTRL_CMD_GETFAMILY`).
 //! Messages are built and parsed here, like rtnetlink's (the owner's choice for the net
@@ -27,10 +29,13 @@ const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 const NL80211_CMD_GET_INTERFACE: u8 = 5;
 const NL80211_CMD_GET_STATION: u8 = 17;
 const NL80211_ATTR_IFINDEX: u16 = 3;
+const NL80211_ATTR_IFTYPE: u16 = 5;
 const NL80211_ATTR_MAC: u16 = 6;
 const NL80211_ATTR_STA_INFO: u16 = 21;
 const NL80211_ATTR_WIPHY_FREQ: u16 = 38;
 const NL80211_ATTR_SSID: u16 = 52;
+const NL80211_IFTYPE_STATION: u32 = 2;
+const NL80211_IFTYPE_P2P_CLIENT: u32 = 8;
 const NL80211_STA_INFO_SIGNAL: u16 = 7;
 const NL80211_STA_INFO_SIGNAL_AVG: u16 = 13;
 
@@ -249,7 +254,8 @@ fn parse_family(datagrams: &[Vec<u8>]) -> io::Result<Option<u16>> {
         .map(u16::from_ne_bytes))
 }
 
-/// The SSID and frequency, or `None` if the interface isn't joined to a network.
+/// The SSID and frequency, or `None` if the interface isn't joined to a network, as when it's an
+/// access point.
 fn parse_interface(
     datagrams: &[Vec<u8>],
     family: u16,
@@ -257,6 +263,14 @@ fn parse_interface(
     let Some(reply) = replies(datagrams, family)?.into_iter().next() else {
         return Ok(None);
     };
+    let joins = reply
+        .iter()
+        .find(|(kind, _)| *kind == NL80211_ATTR_IFTYPE)
+        .and_then(|(_, value)| u32_of(value))
+        .is_none_or(|mode| matches!(mode, NL80211_IFTYPE_STATION | NL80211_IFTYPE_P2P_CLIENT));
+    if !joins {
+        return Ok(None);
+    }
     let ssid = reply
         .iter()
         .find(|(kind, _)| *kind == NL80211_ATTR_SSID)

@@ -249,13 +249,17 @@ The network interfaces, read-only over rtnetlink. Needs no extra permissions and
 | Link | `oper_state`, `carrier`, `admin_up`, `mtu`, `speed_mbps`, `since` |
 | Addresses | `ipv4` (`a.b.c.d/n`), `ipv6` (address, prefix, scope, flags), `default_routes` |
 | Routing | `source_route`: `{table, rule}` when `helios-routes` gives the interface its own table; `rule` is true once each address has its `from` rule |
-| Public address | `public_ipv4`: `{address, checked_at}`, from the bootstrap API's egress echo, for each interface with `rule: true` (`public_address_check`) |
-| Wi-Fi | `wifi`: `ssid`, `bssid`, `frequency_mhz`, `signal_dbm` (in 5 dB steps), from nl80211 |
+| Public address | `public_ipv4`: `{address, checked_at}`, from the bootstrap API's egress echo, for each interface with `rule: true`, or with `public_address_via = "interface"`, each with an IPv4 default route (`public_address_check`) |
+| Wi-Fi | `wifi`, the network it's joined to (`null` for an access point): `ssid`, `bssid`, `frequency_mhz`, `signal_dbm` (in 5 dB steps), from nl80211 |
 | Shaping | `shaping`, on each interface a rule matches: `rate_kbps` (the rate applied now), `state` (`applied`, `foreign_qdisc`, `failed` with `error`), `queue` (`cake`, `htb`), `control` and `stream`'s `sent_bytes`, `backlog_bytes`, `drops`, and for an automatic rule `auto`: `start_kbps`, `min_kbps`, `max_kbps`, `phase` (`fast_start`, `tracking`), `signal` (`srtla`, `none`), `delay_ms`, `baseline_ms` |
 
 - **Public address checks:** at start, when the uplink's address or route changes, and about
   every 15 minutes. After a failure, the last address stays, with `error` and `failed_at`.
-  Public addresses go only to the shadow, never to the log.
+  Public addresses go only to the shadow, never to the log. A check leaves through its uplink by
+  the source routes `helios-routes` sets up. Where something else does the routing (OpenWrt),
+  `public_address_via = "interface"` binds it to the interface instead (Linux 5.7 or later).
+- **Modems:** `cellular` by driver or `DEVTYPE`, or for one built into the SoC (Qualcomm), by its
+  link kind, `rmnet`.
 - **Changes:** reported after 1 s of quiet (5 s at most), with a `net.changed` event.
 - **Limits:** loopback and `exclude` (default `veth*`) are left out. At most 16 interfaces and 8
   addresses per family are reported; beyond that the report is `truncated`.

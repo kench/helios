@@ -148,24 +148,49 @@ fn checks_only_uplinks_with_a_source_route() {
         "usb0": {"ipv4": [], "source_route": {"table": 10009, "rule": true}},
     });
     assert_eq!(
-        uplinks(interfaces.as_object().unwrap()),
+        uplinks(interfaces.as_object().unwrap(), Via::SourceRoute),
         vec![("eth0".into(), ETH)],
         "the first address of a routed uplink only"
     );
 }
 
-/// A probe that answers with a fixed address and records each source it was asked from.
+#[test]
+fn checks_every_uplink_with_a_default_route_by_interface() {
+    let interfaces = json!({
+        "eth0": {"ipv4": ["192.168.5.31/24"], "source_route": null,
+                 "default_routes": [{"family": "ipv4", "metric": 10}]},
+        "rmnet_data0": {"ipv4": ["10.64.12.9/30"], "source_route": null,
+                        "default_routes": [{"family": "ipv6", "metric": 1},
+                                           {"family": "ipv4", "metric": 40}]},
+        "rmnet_data1": {"ipv4": [], "default_routes": [{"family": "ipv4", "metric": 40}]},
+        "wlan0": {"ipv4": ["192.168.6.2/24"], "default_routes": [{"family": "ipv6", "metric": 1}]},
+        "br-lan": {"ipv4": ["192.168.8.1/24"], "default_routes": []},
+    });
+    let interfaces = interfaces.as_object().unwrap();
+    assert_eq!(
+        uplinks(interfaces, Via::Interface),
+        vec![
+            ("eth0".into(), ETH),
+            ("rmnet_data0".into(), Ipv4Addr::new(10, 64, 12, 9))
+        ]
+    );
+    assert_eq!(uplinks(interfaces, Via::SourceRoute), vec![]);
+}
+
+/// A probe that answers with a fixed address and records each source it was asked from, and the
+/// interface when it was named.
 pub(crate) struct FakeProbe {
     pub(crate) answer: Result<IpAddr, String>,
-    pub(crate) asked: Mutex<Vec<Ipv4Addr>>,
+    pub(crate) asked: Mutex<Vec<(Ipv4Addr, Option<String>)>>,
 }
 
 impl Probe for FakeProbe {
     fn check(
         &self,
         source: Ipv4Addr,
+        interface: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<IpAddr, String>> + Send + '_>> {
-        self.asked.lock().unwrap().push(source);
+        self.asked.lock().unwrap().push((source, interface));
         let answer = self.answer.clone();
         Box::pin(async move { answer })
     }
@@ -180,6 +205,6 @@ async fn the_client_reports_a_connection_failure() {
         endpoint: Endpoint::new("127.0.0.1", 9).unwrap(),
         ..echo.unwrap()
     };
-    let error = echo.check(Ipv4Addr::LOCALHOST).await.unwrap_err();
+    let error = echo.check(Ipv4Addr::LOCALHOST, None).await.unwrap_err();
     assert!(["connect", "timeout"].contains(&error.as_str()), "{error}");
 }
